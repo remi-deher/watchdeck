@@ -139,9 +139,10 @@ const NO_GROUPS = new Map<symbol, () => FilterChip[]>();
 
 const keyOf = (item: T, index: number) => (props.itemKey ? props.itemKey(item, index) : ((item as any)?.id ?? index));
 
-/* Grille virtualisee au-dela de 300 elements (voir useWindowVirtualGrid). La grille de la
-   collection apparait et disparait avec les etats de chargement : on la retrouve apres
-   chaque rendu plutot que de la tenir pour acquise. */
+/* La première page de la bibliothèque charge 60 cartes sur téléphone et 200 sur grand
+   écran. On virtualise dès que la liste dépasse un écran de cartes, au lieu d'attendre
+   300. En dessous, le rendu reste entier (petites listes, tests). */
+const FIRST_PAGE_VIRTUAL_THRESHOLD = 48;
 /* En ligne pour l'emporter sur la regle de MediaGrid (`content-visibility: auto` sur ses
    enfants) : hors ecran, l'intercalaire prendrait la taille d'une affiche, pas celle des
    lignes qu'il remplace. */
@@ -149,7 +150,9 @@ const SPACER_STYLE = { gridColumn: '1 / -1', contentVisibility: 'visible', conta
 const collection = ref<any>(null);
 const gridElement = ref<HTMLElement | null>(null);
 const itemsList = computed<readonly T[]>(() => props.items);
-const virtualGrid = useWindowVirtualGrid(gridElement, itemsList, (item) => String(keyOf(item, 0)));
+const virtualGrid = useWindowVirtualGrid(gridElement, itemsList, (item) => String(keyOf(item, 0)), {
+  threshold: FIRST_PAGE_VIRTUAL_THRESHOLD,
+});
 watch([() => props.items.length, () => props.loading, () => props.view], () => {
   void nextTick(() => { gridElement.value = collection.value?.$el?.querySelector?.('.media-grid') ?? null; });
 }, { immediate: true, flush: 'post' });

@@ -5,11 +5,11 @@ interactive Sonarr/Radarr -- voir services/vf_upgrade_scanner.py pour le scan lu
 import json
 import logging
 from datetime import timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import func, update
+from sqlalchemy import and_, func, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
@@ -51,7 +51,7 @@ from ..services.vf_upgrade_scanner import (
     _load_ignored,
     _season_vf_status,
     classify_vf_target,
-    get_backoff_snapshot,
+    get_backoff_snapshots,
     scan_single_target,
     scan_vf_upgrades,
     vf_upgrade_scan_state,
@@ -228,13 +228,12 @@ async def list_vf_upgrades(source_type: str, source_id: int, db: AsyncSession = 
             except Exception as exc:
                 logger.warning("Suivi upgrade VF indisponible pour suggestion %s: %s", row.id, exc)
         await db.commit()
-    suggestions = []
-    for row in rows:
-        payload = _payload(row)
-        payload["backoff"] = await get_backoff_snapshot(
-            row.source_type, row.source_id, row.scope, row.season_number, row.episode_number
-        )
-        suggestions.append(payload)
+    suggestions = [_payload(row) for row in rows]
+    snapshots = await get_backoff_snapshots(
+        [(row.source_type, row.source_id, row.scope, row.season_number, row.episode_number) for row in rows]
+    )
+    for payload, snapshot in zip(suggestions, snapshots):
+        payload["backoff"] = snapshot
     return {"suggestions": suggestions}
 
 
@@ -280,25 +279,62 @@ async def vf_upgrade_metrics(db: AsyncSession = Depends(get_db_async)):
     }
 
 
+_OPEN_SUGGESTION_STATUSES = ("pending", "failed", *ACTIVE_UPGRADE_STATES)
+_HISTORY_SUGGESTION_STATUSES = ("verified", "dismissed", "grabbed")
+
+
 @router.get("/vf-upgrades/dashboard")
 async def vf_upgrade_dashboard(
     status: str | None = None,
+    view: Literal["open", "history", "ignored"] | None = None,
     waiting_limit: Annotated[int, Query(ge=0, le=5000)] = 500,
+    suggestions_limit: Annotated[int, Query(ge=0, le=5000)] = 200,
+    suggestions_offset: Annotated[int, Query(ge=0)] = 0,
     db: AsyncSession = Depends(get_db_async),
 ):
     """Vue operationnelle globale des ameliorations VF, avec leur media parent.
 
-    `waiting_limit` borne la liste des medias VO encore sans suggestion : sur une grande
-    bibliotheque, cette partie n'etait limitee par rien et chargeait plusieurs milliers
-    de lignes que l'interface ne montrait jamais en entier. La reponse porte
-    `waiting_total` pour que l'interface puisse annoncer le reste.
+    `waiting_limit` borne la liste des medias VO encore sans suggestion.
+    `suggestions_limit` borne les suggestions elles-mêmes (releases, backoff) : sans
+    elle, chaque ligne parsait `releases_json` et lisait Redis une fois. `view` restreint
+    le lot à ce que l'onglet affiche (à traiter, historique, ignorés). La réponse porte
+    les totaux pour que l'interface annonce le reste.
     """
-    # 1. Suggestions issues de *arr / suggestions enregistrées
-    query = select(VfUpgradeSuggestion).order_by(VfUpgradeSuggestion.updated_at.desc())
+    ignored = await _load_ignored(db)
+    suggestion_query = select(VfUpgradeSuggestion)
     if status and status != "waiting_release":
-        query = query.filter(VfUpgradeSuggestion.status == status)
+        suggestion_query = suggestion_query.filter(VfUpgradeSuggestion.status == status)
+    elif view == "open":
+        suggestion_query = suggestion_query.filter(VfUpgradeSuggestion.status.in_(_OPEN_SUGGESTION_STATUSES))
+    elif view == "history":
+        suggestion_query = suggestion_query.filter(VfUpgradeSuggestion.status.in_(_HISTORY_SUGGESTION_STATUSES))
+    elif view == "ignored":
+        if ignored:
+            suggestion_query = suggestion_query.filter(
+                or_(
+                    *[
+                        and_(VfUpgradeSuggestion.source_type == source_type, VfUpgradeSuggestion.source_id == source_id)
+                        for source_type, source_id in ignored
+                    ]
+                )
+            )
+        else:
+            suggestion_query = suggestion_query.filter(VfUpgradeSuggestion.id.is_(None))
 
-    rows = list((await db.execute(query)).scalars().all()) if status != "waiting_release" else []
+    suggestions_total = (await db.execute(select(func.count()).select_from(suggestion_query.subquery()))).scalar_one()
+    rows: list[VfUpgradeSuggestion] = []
+    if status != "waiting_release" and suggestions_limit:
+        rows = list(
+            (
+                await db.execute(
+                    suggestion_query.order_by(VfUpgradeSuggestion.updated_at.desc())
+                    .offset(suggestions_offset)
+                    .limit(suggestions_limit)
+                )
+            )
+            .scalars()
+            .all()
+        )
     request_ids = {row.source_id for row in rows if row.source_type == "request"}
     library_ids = {row.source_id for row in rows if row.source_type == "library_item"}
     requests = (
@@ -320,10 +356,29 @@ async def vf_upgrade_dashboard(
         else {}
     )
     items = []
-    waiting_total = 0
+    backoff_targets: list[tuple[int, tuple]] = []
     vf_status_cache: dict[tuple[str, int], dict[int, dict[int, bool]]] = {}
-    active_library_item_ids = set()
-    ignored = await _load_ignored(db)
+    # Toutes les suggestions actives, pas seulement la page : un média déjà suivi ne
+    # doit pas réapparaître dans la file VO parce que sa suggestion est hors page.
+    active_library_item_ids = set(
+        (
+            await db.execute(
+                select(VfUpgradeSuggestion.source_id).filter(
+                    VfUpgradeSuggestion.source_type == "library_item",
+                    VfUpgradeSuggestion.status.in_(_OPEN_SUGGESTION_STATUSES),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    status_rows = (
+        await db.execute(select(VfUpgradeSuggestion.status, func.count()).group_by(VfUpgradeSuggestion.status))
+    ).all()
+    by_status = {row_status: count for row_status, count in status_rows}
+    waiting_total = (
+        await db.execute(select(func.count()).select_from(LibraryItem).filter(LibraryItem.has_vf.is_(False)))
+    ).scalar_one()
 
     for row in rows:
         media = (requests if row.source_type == "request" else library).get(row.source_id)
@@ -341,12 +396,6 @@ async def vf_upgrade_dashboard(
         await _reconcile_external_vf(db, row, media, seasons)
         if status and status not in ("all", "waiting_release") and row.status != status:
             continue
-        if row.source_type == "library_item" and row.status in (
-            "pending",
-            "failed",
-            *ACTIVE_UPGRADE_STATES,
-        ):
-            active_library_item_ids.add(row.source_id)
         if row.origin != "auto" and row.status == "pending":
             target_kind = classify_vf_target(media, row.scope, row.season_number, row.episode_number, seasons)
             if target_kind not in {"vo", "mixed"}:
@@ -355,21 +404,23 @@ async def vf_upgrade_dashboard(
         # page, ce qui le figeait entre deux visites et imposait un appel HTTP complet
         # a la file *arr par suggestion. C'est desormais le job de fond
         # `job_vf_upgrade_lifecycle` qui s'en charge (voir reconcile_all).
-        releases = json.loads(row.releases_json) if row.releases_json else []
+        payload = _payload(row)
         items.append(
             {
-                **_payload(row),
+                **payload,
                 "media": _media_payload(media, row.source_type),
-                "release_count": len(releases),
-                "backoff": await get_backoff_snapshot(
-                    row.source_type, row.source_id, row.scope, row.season_number, row.episode_number
-                ),
+                "release_count": len(payload["releases"]),
+                "backoff": None,
                 "is_ignored": (row.source_type, row.source_id) in ignored,
             }
         )
+        backoff_targets.append(
+            (len(items) - 1, (row.source_type, row.source_id, row.scope, row.season_number, row.episode_number))
+        )
 
     # 2. Médias VO / sans VF sans suggestion active (en attente de release chez les indexeurs)
-    if not status or status in ("all", "waiting_release"):
+    include_waiting = view != "history" and (not status or status in ("all", "waiting_release"))
+    if include_waiting:
         waiting_stmt = (
             select(LibraryItem)
             .filter(
@@ -378,9 +429,6 @@ async def vf_upgrade_dashboard(
             .order_by(LibraryItem.title.asc())
         )
 
-        waiting_total = (
-            await db.execute(select(func.count()).select_from(LibraryItem).filter(LibraryItem.has_vf.is_(False)))
-        ).scalar_one()
         if waiting_limit:
             # +len(actifs) : les medias deja porteurs d'une suggestion sont ecartes dans
             # la boucle ci-dessous, la marge evite qu'ils consomment le quota affiche.
@@ -390,6 +438,8 @@ async def vf_upgrade_dashboard(
         waiting_media = list((await db.execute(waiting_stmt)).scalars().all())
         for media in waiting_media:
             if media.id in active_library_item_ids:
+                continue
+            if view == "ignored" and ("library_item", media.id) not in ignored:
                 continue
             if ("library_item", media.id) in ignored:
                 # Ignore sans jamais avoir eu de suggestion (media VO jamais scanne) :
@@ -428,7 +478,8 @@ async def vf_upgrade_dashboard(
             # suivi par cible exacte (scope movie/season/episode) -- une serie ("show")
             # n'a pas de cle unique puisque le scanner traite chaque saison/episode
             # separement, seul le film a une correspondance directe ici.
-            backoff = await get_backoff_snapshot("library_item", media.id, "movie") if scope == "movie" else None
+            if scope == "movie":
+                backoff_targets.append((len(items), ("library_item", media.id, "movie", None, None)))
 
             items.append(
                 {
@@ -449,9 +500,14 @@ async def vf_upgrade_dashboard(
                     "releases_data": [],
                     "releases_json": "[]",
                     "current_release_titles": [],
-                    "backoff": backoff,
+                    "backoff": None,
                 }
             )
+
+    if backoff_targets:
+        snapshots = await get_backoff_snapshots([target for _, target in backoff_targets])
+        for (index, _), snapshot in zip(backoff_targets, snapshots):
+            items[index]["backoff"] = snapshot
 
     await db.commit()
     return {
@@ -459,6 +515,18 @@ async def vf_upgrade_dashboard(
         "scan": {**vf_upgrade_scan_state, "work": task_work("vf-upgrades", vf_upgrade_scan_state, scan=True)},
         "waiting_total": waiting_total,
         "waiting_limit": waiting_limit,
+        "suggestions_total": suggestions_total,
+        "suggestions_limit": suggestions_limit,
+        "suggestions_offset": suggestions_offset,
+        "has_more": suggestions_offset + len(rows) < suggestions_total,
+        "counts": {
+            "pending": by_status.get("pending", 0),
+            "failed": by_status.get("failed", 0),
+            "in_progress": sum(by_status.get(state, 0) for state in ACTIVE_UPGRADE_STATES),
+            "history": sum(by_status.get(state, 0) for state in _HISTORY_SUGGESTION_STATUSES),
+            "ignored": len(ignored),
+            "waiting_release": waiting_total,
+        },
     }
 
 
@@ -489,6 +557,25 @@ class AuditProblemCounts(BaseModel):
 class AuditProblemsResponse(BaseModel):
     items: list[AuditProblemRecord]
     counts: AuditProblemCounts
+    limit: int = 100
+    offset: int = 0
+    has_more: bool = False
+
+
+def _audit_predicates():
+    """Les quatre anomalies, en SQL : même règles que `_qualify_audit_issues`."""
+    return {
+        "audio_secondary": and_(LibraryItem.has_vf.is_(True), LibraryItem.fr_is_default.is_(False)),
+        "sub_fr_not_default": and_(
+            LibraryItem.has_vf.is_not(True),
+            LibraryItem.sub_fr_status.in_(("not_default", "forced_not_default")),
+        ),
+        "forced_sub_not_default": and_(LibraryItem.has_vf.is_(True), LibraryItem.forced_fr_status == "not_default"),
+        "partial_vf": and_(
+            LibraryItem.media_type == "show",
+            LibraryItem.vf_granularity.in_(("episode_partial", "season_partial")),
+        ),
+    }
 
 
 @router.get("/vf-upgrades/audit", response_model=AuditProblemsResponse)
@@ -496,57 +583,87 @@ async def vf_upgrade_audit(
     issue_type: str | None = None,
     media_type: str | None = None,
     query: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
     db: AsyncSession = Depends(get_db_async),
 ):
-    """Audit des flux audio & sous-titres de la bibliothèque Plex pour repérer les anomalies et opportunités."""
-    stmt = select(LibraryItem).order_by(LibraryItem.title.asc())
+    """Audit des pistes Plex. Seules les anomalies sont lues, par pages.
+
+    Les compteurs portent sur tout le filtre (recherche, type), pas sur la page,
+    pour que les pastilles restent justes avant le défilement.
+    """
+    predicates = _audit_predicates()
+    any_issue = or_(*predicates.values())
+    scope = []
     if media_type:
-        stmt = stmt.filter(LibraryItem.media_type == media_type)
-    if query:
-        stmt = stmt.filter(LibraryItem.title.ilike(f"%{query.strip()}%"))
+        scope.append(LibraryItem.media_type == media_type)
+    if query and query.strip():
+        scope.append(LibraryItem.title.ilike(f"%{query.strip()}%"))
 
-    rows = list((await db.execute(stmt)).scalars().all())
+    count_row = (
+        await db.execute(
+            select(
+                func.count().filter(any_issue),
+                func.count().filter(predicates["audio_secondary"]),
+                func.count().filter(predicates["sub_fr_not_default"]),
+                func.count().filter(predicates["forced_sub_not_default"]),
+                func.count().filter(predicates["partial_vf"]),
+            )
+            .select_from(LibraryItem)
+            .where(*scope)
+        )
+    ).one()
+    counts = {
+        "total": count_row[0],
+        "audio_secondary": count_row[1],
+        "sub_fr_not_default": count_row[2],
+        "forced_sub_not_default": count_row[3],
+        "partial_vf": count_row[4],
+    }
+    page_filter = predicates.get(issue_type) if issue_type else any_issue
+    if page_filter is None:
+        page_filter = any_issue
+    item_total = counts["total"]
+    if issue_type and issue_type in predicates:
+        item_total = (
+            await db.execute(select(func.count()).select_from(LibraryItem).where(*scope, predicates[issue_type]))
+        ).scalar_one()
 
-    # Suggestions actives en cours pour savoir si une recherche / un grab est déjà en attente
-    active_suggestions_raw = list(
+    rows = list(
         (
             await db.execute(
+                select(LibraryItem)
+                .where(*scope, page_filter)
+                .order_by(LibraryItem.title.asc(), LibraryItem.id.asc())
+                .offset(offset)
+                .limit(limit)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    page_ids = [row.id for row in rows]
+    active_by_id: dict[int, list[str]] = {}
+    if page_ids:
+        active_rows = (
+            await db.execute(
                 select(VfUpgradeSuggestion.source_id, VfUpgradeSuggestion.status).filter(
-                    VfUpgradeSuggestion.source_type == "library_item"
+                    VfUpgradeSuggestion.source_type == "library_item",
+                    VfUpgradeSuggestion.source_id.in_(page_ids),
                 )
             )
         ).all()
-    )
-    active_by_id: dict[int, list[str]] = {}
-    for sid, st in active_suggestions_raw:
-        active_by_id.setdefault(sid, []).append(st)
+        for sid, st in active_rows:
+            active_by_id.setdefault(sid, []).append(st)
 
     items = []
-    counts = {
-        "total": 0,
-        "audio_secondary": 0,
-        "sub_fr_not_default": 0,
-        "forced_sub_not_default": 0,
-        "partial_vf": 0,
-    }
-
     for row in rows:
         issues = _qualify_audit_issues(row)
-        if not issues:
+        if not issues or (issue_type and issue_type not in issues):
             continue
-
-        counts["total"] += 1
-        for issue in issues:
-            if issue in counts:
-                counts[issue] += 1
-
-        if issue_type and issue_type not in issues:
-            continue
-
-        item_payload = _media_payload(row, "library_item")
         items.append(
             {
-                **item_payload,
+                **_media_payload(row, "library_item"),
                 "issues": issues,
                 "problems": audit_problems(row, issues),
                 "arr_id": row.arr_id,
@@ -559,6 +676,9 @@ async def vf_upgrade_audit(
     return {
         "items": items,
         "counts": counts,
+        "limit": limit,
+        "offset": offset,
+        "has_more": offset + len(rows) < item_total,
     }
 
 
