@@ -133,9 +133,7 @@ def test_audit_pages_only_anomalies_and_keeps_global_counts(client, async_db):
     sont lues, par pages, avec des compteurs qui portent sur tout le filtre."""
     async_db.add(LibraryItem(title="AuditSain", media_type="movie", has_vf=True, fr_is_default=True))
     for index in range(3):
-        async_db.add(
-            LibraryItem(title=f"AuditAnomalie {index}", media_type="movie", has_vf=True, fr_is_default=False)
-        )
+        async_db.add(LibraryItem(title=f"AuditAnomalie {index}", media_type="movie", has_vf=True, fr_is_default=False))
     async_db.commit()
 
     first = client.get("/api/vf-upgrades/audit", params={"query": "AuditAnomalie", "limit": 1}).json()
