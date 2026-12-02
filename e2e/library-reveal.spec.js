@@ -24,7 +24,9 @@ test("les cartes apparaissent une fois puis restent visibles", async ({ page }, 
   });
   await page.goto("/library?type=movie&query=Film");
   const cards = page.locator(".media-grid > .poster-card");
-  await expect(cards).toHaveCount(60, { timeout: 15000 });
+  // La première page est virtualisée : les 60 films ne sont pas tous montés.
+  await expect(cards).not.toHaveCount(0, { timeout: 15000 });
+  await expect.poll(() => cards.count(), { timeout: 15000 }).toBeLessThan(60);
   // Toutes les cartes visibles a l'ecran ont fini d'apparaitre et perdu la classe.
   await expect.poll(() => page.evaluate(() => {
     const visible = [...document.querySelectorAll(".media-grid > .poster-card")].filter((c) => c.getBoundingClientRect().top < innerHeight);

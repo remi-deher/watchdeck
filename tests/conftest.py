@@ -33,11 +33,15 @@ def _isolate_application_cache(monkeypatch):
         return None
 
     monkeypatch.setattr(Cache, "_client", memory_only_client)
+    from app.services.arr_catalog import invalidate
+
     cache._memory.clear()
     _refreshing_keys.clear()
+    invalidate()
     yield
     cache._memory.clear()
     _refreshing_keys.clear()
+    invalidate()
 
 
 @pytest.fixture(autouse=True)

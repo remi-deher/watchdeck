@@ -42,6 +42,9 @@
       :loading="auditLoading"
       :busy="fixingAll"
       :labels="{ items: 'médias', empty: 'Aucune anomalie de pistes', emptyDetail: 'Toutes les pistes audio et sous-titres sont alignées sur le profil Plex.' }"
+      :has-more="auditHasMore"
+      :loading-more="auditLoadingMore"
+      @load-more="loadMoreAudit"
       @action="onAuditAction"
       @bulk="onAuditBulk"
     />
@@ -56,6 +59,9 @@
       :selection-actions="[{ key: 'scan', label: 'Rechercher la sélection' }]"
       :busy="scanning"
       :labels="{ items: 'médias', empty: 'Aucune amélioration VF à traiter', emptyDetail: 'Aucune suggestion ne correspond à la recherche et aux filtres choisis.' }"
+      :has-more="hasMore"
+      :loading-more="loadingMore"
+      @load-more="loadMore"
       @action="onUpgradeAction"
       @bulk="onUpgradeBulk"
       @selection="onUpgradeSelection"
@@ -154,20 +160,20 @@ const query = ref('');
 const auditMediaTypeFilter = ref('');
 
 // Releases (*arr) : suggestions, selection et scan groupe.
-const upgrades = useVfUpgrades(notify, undoable);
+const upgrades = useVfUpgrades(notify, undoable, viewFilter);
 const {
-  items, loading, waitingTruncated,
+  items, loading, loadingMore, hasMore, waitingTruncated,
   pendingCount, waitingReleaseCount, inProgressCount, failedCount, historyCount, ignoredCount,
-  load, maintenance,
+  load, loadMore, maintenance,
 } = upgrades;
 const selection = useVfSelection(notify, () => load({ silent: true }));
 const { scanning } = selection;
 
 // Alignement des pistes : audit Plex.
-const audit = useVfAudit(notify);
+const audit = useVfAudit(notify, () => ({ query: query.value, mediaType: auditMediaTypeFilter.value }));
 const {
-  items: auditItems, loading: auditLoading, fixingAll,
-  totalCount: auditTotalCount, eligibleFixCount: eligibleAuditFixCount, load: loadAudit,
+  items: auditItems, loading: auditLoading, loadingMore: auditLoadingMore, hasMore: auditHasMore, fixingAll,
+  totalCount: auditTotalCount, load: loadAudit, loadMore: loadMoreAudit,
 } = audit;
 
 // Historique des scans.
@@ -182,7 +188,7 @@ const alignModalOpen = ref(false);
 const modalItem = ref<AuditItem | null>(null);
 
 const tabs = computed(() => [
-  { key: 'audit', label: 'Alignement des pistes (Plex)', count: eligibleAuditFixCount.value || auditTotalCount.value },
+  { key: 'audit', label: 'Alignement des pistes (Plex)', count: auditTotalCount.value },
   { key: 'upgrades', label: 'Releases & Téléchargements (*arr)', count: pendingCount.value || waitingReleaseCount.value },
   { key: 'history', label: 'Historique des scans' },
 ].map((item) => ({ ...item, to: { path: route?.path || '/vf-upgrades', query: { ...route?.query, vue: item.key } } })));

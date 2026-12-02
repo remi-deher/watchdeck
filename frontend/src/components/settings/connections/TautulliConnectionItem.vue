@@ -4,7 +4,7 @@
     <ToggleSwitch v-model="form.tautulli_enabled" label="Activer Tautulli" />
   </ConfigureField>
   <UiField label="URL Tautulli" hint="Adresse de votre instance Tautulli, ex. http://tautulli:8181 en Docker." v-slot="field"><input :id="field.id" v-model.trim="form.tautulli_url" type="url" placeholder="http://tautulli:8181" :aria-describedby="field.describedBy"></UiField>
-  <SecretField v-model="form.tautulli_api_key" label="Clé API" hint="Disponible dans Tautulli sous Réglages → Web Interface → API." :configured="Boolean(secretsPresent.tautulli_api_key)" />
+  <SecretField v-model="form.tautulli_api_key" label="Clé API" hint="Disponible dans Tautulli sous Réglages → Web Interface → API." :configured="tautulliConfigured" />
   <ConfigureTest :result="shown" :testing="busy" label="Tester Tautulli" @test="testConnection" />
 
   <ConfigureField label="Importer l’historique" help="Importer récupère les sessions passées depuis Tautulli (jusqu’à la limite choisie). Normaliser recalcule la décision de lecture, la progression et le temps regardé des sessions déjà importées. Aucun import automatique : Tautulli reste une source historique manuelle. Ce Tautulli suit le serveur Plex principal ; celui d’un serveur supplémentaire se règle dans sa fiche, et l’import les parcourt tous." stacked>
@@ -32,6 +32,9 @@ import ConfigureField from '@/components/templates/configure/ConfigureField.vue'
 import ConfigureTest from '@/components/templates/configure/ConfigureTest.vue';
 import UiField from '@/components/ui/UiField.vue';
 import { testResultOf, useConnectionsStatus } from './connectionsStatus';
+
+/* Accès via computed : vue-tsc 3.3.14 réduit ce record à Boolean dans le template. */
+const tautulliConfigured = computed(() => Boolean(secretsPresent.tautulli_api_key));
 
 /* L'état réel lu par la zone (`useConnectionsStatus`) tient lieu de dernier résultat de test. */
 const connections = useConnectionsStatus();

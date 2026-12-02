@@ -128,6 +128,34 @@ def test_the_status_vocabulary_has_a_single_terminal_state(client, async_db):
         assert client.patch(f"/api/media/issues/{issue.id}", json={"status": status}).status_code == 200
 
 
+def test_audit_pages_only_anomalies_and_keeps_global_counts(client, async_db):
+    """Une bibliothèque saine ne traverse plus la réponse : seules les anomalies
+    sont lues, par pages, avec des compteurs qui portent sur tout le filtre."""
+    async_db.add(LibraryItem(title="AuditSain", media_type="movie", has_vf=True, fr_is_default=True))
+    for index in range(3):
+        async_db.add(LibraryItem(title=f"AuditAnomalie {index}", media_type="movie", has_vf=True, fr_is_default=False))
+    async_db.commit()
+
+    first = client.get("/api/vf-upgrades/audit", params={"query": "AuditAnomalie", "limit": 1}).json()
+    assert first["counts"]["total"] == 3
+    assert first["counts"]["audio_secondary"] == 3
+    assert len(first["items"]) == 1
+    assert first["has_more"] is True
+
+    rest = client.get("/api/vf-upgrades/audit", params={"query": "AuditAnomalie", "limit": 2, "offset": 1}).json()
+    assert len(rest["items"]) == 2
+    assert rest["has_more"] is False
+    assert {row["title"] for row in [first["items"][0], *rest["items"]]} == {
+        "AuditAnomalie 0",
+        "AuditAnomalie 1",
+        "AuditAnomalie 2",
+    }
+
+    healthy = client.get("/api/vf-upgrades/audit", params={"query": "AuditSain"}).json()
+    assert healthy["items"] == []
+    assert healthy["counts"]["total"] == 0
+
+
 def test_audit_endpoint_serves_the_whole_problem_contract(client, async_db):
     from app.services.handling_problem import HandlingProblem
 

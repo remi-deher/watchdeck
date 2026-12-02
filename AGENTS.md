@@ -94,7 +94,7 @@ rangées, `BrowseTemplate`) tant qu'aucun filtre ni recherche n'affine la vue, p
 change pas, seul le gabarit affiché bascule. Les filtres sont des définitions (données),
 rendues par les composants communs, dont se déduisent aussi les pastilles actives ; la logique
 de données vit dans un composable (`useLibraryExplorer`). `ExploreTemplate` virtualise la
-grille au-delà de 300 éléments. Ni action de carte ni sélection groupée dans une grille
+grille au-delà de 48 éléments, donc dès la première page de la bibliothèque. Ni action de carte ni sélection groupée dans une grille
 Explorer : c'est la fiche qui agit.
 Une page Comprendre s'écrit `PageTemplate` > `UnderstandTemplate` : elle fournit
 `events`, charge le `detail` de l'événement ouvert (`open`), et éventuellement `summary`.

@@ -200,6 +200,9 @@ class LibraryItem(Base):
         Index("ix_library_items_type_added", "media_type", desc("added_at"), "title", "id"),
         Index("ix_library_items_type_title", "media_type", "title", "id"),
         Index("ix_library_items_arr_identity", "arr_instance_id", "arr_id"),
+        Index("ix_library_items_has_vf", "has_vf"),
+        Index("ix_library_items_sub_fr_status", "sub_fr_status"),
+        Index("ix_library_items_forced_fr_status", "forced_fr_status"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)

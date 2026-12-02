@@ -99,6 +99,38 @@ class Cache:
                 raw = memory_item[0]
             elif memory_item:
                 self._memory.pop(key, None)
+        return self._decode_json(raw)
+
+    async def get_json_many(self, keys: list[str]) -> list[dict[str, Any] | None]:
+        """Même contrat que `get_json`, pour plusieurs clés en un seul aller-retour Redis.
+
+        Un MISS Redis ne relit pas la mémoire : une invalidation faite par un autre
+        processus doit rester visible. Sans Redis, chaque clé retombe sur la mémoire.
+        """
+        if not keys:
+            return []
+        raws: list[Any] = [None] * len(keys)
+        redis_checked = False
+        client = await self._client()
+        if client:
+            try:
+                raws = list(await client.mget(keys))
+                redis_checked = True
+            except Exception as exc:
+                await self._connection_failed(client)
+                logger.warning("Redis read failed: %s", exc)
+        if not redis_checked:
+            now = time.monotonic()
+            for index, key in enumerate(keys):
+                memory_item = self._memory.get(key)
+                if memory_item and memory_item[1] > now:
+                    raws[index] = memory_item[0]
+                elif memory_item:
+                    self._memory.pop(key, None)
+        return [self._decode_json(raw) for raw in raws]
+
+    @staticmethod
+    def _decode_json(raw: Any) -> dict[str, Any] | None:
         if not raw:
             return None
         try:
