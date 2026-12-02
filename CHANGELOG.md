@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.93.0 — 2026-12-02
+
+
+### test
+
+- couvrir la liste des indexeurs exclus ([2d5aad2](https://github.com/remi-deher/watchdeck/commit/2d5aad2f1165d4d0e2c05280f3b39d26d3c92873))
+
+### ⚡ Performance
+
+- borner l'audit VF, le catalogue *arr et les grilles (#1008) ([d88e802](https://github.com/remi-deher/watchdeck/commit/d88e8027514a89e0006e19b496bccfc7f1f69673))
+
+### ✨ Nouveautés
+
+- exclure des indexeurs précis des alertes de panne ([efc0116](https://github.com/remi-deher/watchdeck/commit/efc01161a8a8b3d42f3fe8d5326a4ab2892c3bc4))
+
+### 🎨 Style
+
+- ordre des imports ([dee36cc](https://github.com/remi-deher/watchdeck/commit/dee36cc6329992db7ca471f06a02a5794587cd12))
+
+### 🔧 Maintenance
+
+- bump @tanstack/vue-query from 5.105.1 to 5.107.1 (#993) ([4d03f70](https://github.com/remi-deher/watchdeck/commit/4d03f70ad5e50c5fe8eb56cd2b78b828eb5a46b6))
+- bump @vitejs/plugin-vue from 6.0.10 to 6.0.11 (#995) ([8526d75](https://github.com/remi-deher/watchdeck/commit/8526d75f92ec1969cfa8488a2cbe72f86a0212b5))
+- bump vue-tsc from 3.3.13 to 3.3.14 (#997) ([b2660dd](https://github.com/remi-deher/watchdeck/commit/b2660dda6c5dd10ba480688320821b6ca110617b))
+- bump sass from 1.108.1 to 1.108.2 (#996) ([b25b413](https://github.com/remi-deher/watchdeck/commit/b25b413f1be154558f2a39e77c3c264e81d6555e))
+- bump @playwright/test from 1.63.0 to 1.65.1 (#998) ([9ab5b9a](https://github.com/remi-deher/watchdeck/commit/9ab5b9adf98b82d8172bdd5f68a172cf75ddeede))
+- bump @types/node from 26.6.5 to 26.6.6 (#999) ([2c4daea](https://github.com/remi-deher/watchdeck/commit/2c4daeae25df80d301e60346243fbb016a5478a4))
+- bump @tanstack/query-persist-client-core from 5.107.1 to 5.108.3 (#1000) ([04518a0](https://github.com/remi-deher/watchdeck/commit/04518a069986f7df385c9ce3ac862f75d95c4c63))
+- bump @tanstack/vue-virtual from 3.13.52 to 3.13.54 (#1004) ([e12248e](https://github.com/remi-deher/watchdeck/commit/e12248e74acf38613d882cf9650b02bb789b1665))
+- bump the github-actions group across 1 directory with 10 updates (#1007) ([f67ba87](https://github.com/remi-deher/watchdeck/commit/f67ba87cd58bd0f2ce5b9183f87f4c74fd71a34f))
+- bump @lucide/vue from 1.61.0 to 1.78.0 (#1002) ([6f75803](https://github.com/remi-deher/watchdeck/commit/6f75803b982304daecdb1c33ca054e97aacb9e96))
+- bump @tanstack/query-async-storage-persister (#1005) ([28c1549](https://github.com/remi-deher/watchdeck/commit/28c1549403069fbf59c8ced1b06e2850f825d682))
+- bump @tanstack/vue-query from 5.107.1 to 5.108.3 (#1006) ([d88ea14](https://github.com/remi-deher/watchdeck/commit/d88ea14c6a17393ffade3e57a8f99b2357174d5b))
+- bump node from `0b36e8c` to `6bd9ab4` (#992) ([5f40f4c](https://github.com/remi-deher/watchdeck/commit/5f40f4cfdef93e0b0816a6b7adcf5a0ffe8cd54e))
 ## 1.92.4 — 2026-11-19
 
 
@@ -29,6 +63,7 @@
 - bump @vue/test-utils from 2.5.0 to 2.5.1 (#979) ([2b980b7](https://github.com/remi-deher/watchdeck/commit/2b980b73f67b4386d7f9e97179186be26627f66c))
 - bump knip from 6.43.0 to 6.44.2 (#984) ([df013c5](https://github.com/remi-deher/watchdeck/commit/df013c54fc202bc75715c7ab6538c5c82745fa2f))
 - bump jsdom from 30.1.2 to 30.1.3 (#973) ([3d906ad](https://github.com/remi-deher/watchdeck/commit/3d906ad2b20536699835405b37bafa4767e69c0f))
+- v1.92.4 (#989) ([9ba65f2](https://github.com/remi-deher/watchdeck/commit/9ba65f2e7b131777ea57a760758045e76bcf1316))
 ## 1.92.3 — 2026-11-01
 
 
