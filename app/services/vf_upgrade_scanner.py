@@ -1076,19 +1076,17 @@ async def _record_search_outcome(task: "_SearchTask", found: bool, settings: Set
     )
 
 
-async def get_backoff_snapshot(
+def _backoff_cache_key(
     source_type: str,
     source_id: int,
     scope: str,
-    season_number: int | None = None,
-    episode_number: int | None = None,
-) -> dict[str, Any] | None:
-    """Etat du backoff progressif pour UNE cible precise (voir _record_search_outcome),
-    pour affichage cote fiche media -- "derniere recherche restee bredouille il y a Xh,
-    prochaine tentative dans Yh". None si la cible n'a jamais echoue ou vient de trouver
-    une release (cle supprimee)."""
-    key = f"{_NO_RESULT_CACHE_PREFIX}{source_type}:{source_id}:{scope}:{season_number}:{episode_number}"
-    cached = await cache.get_json(key)
+    season_number: int | None,
+    episode_number: int | None,
+) -> str:
+    return f"{_NO_RESULT_CACHE_PREFIX}{source_type}:{source_id}:{scope}:{season_number}:{episode_number}"
+
+
+def _backoff_from_cached(cached: dict[str, Any] | None) -> dict[str, Any] | None:
     if not cached:
         return None
     checked_at = cached.get("checked_at")
@@ -1108,6 +1106,35 @@ async def get_backoff_snapshot(
         "next_check_at": next_check_at.isoformat(),
         "on_cooldown": now_utc() < next_check_at,
     }
+
+
+async def get_backoff_snapshots(
+    targets: list[tuple[str, int, str, int | None, int | None]],
+) -> list[dict[str, Any] | None]:
+    """Etat du backoff pour plusieurs cibles, en une lecture Redis (MGET).
+
+    Même résultat que `get_backoff_snapshot` appelée en boucle : None si la cible
+    n'a jamais échoué ou vient de trouver une release (clé supprimée).
+    """
+    if not targets:
+        return []
+    raws = await cache.get_json_many([_backoff_cache_key(*target) for target in targets])
+    return [_backoff_from_cached(raw) for raw in raws]
+
+
+async def get_backoff_snapshot(
+    source_type: str,
+    source_id: int,
+    scope: str,
+    season_number: int | None = None,
+    episode_number: int | None = None,
+) -> dict[str, Any] | None:
+    """Etat du backoff progressif pour UNE cible precise (voir _record_search_outcome),
+    pour affichage cote fiche media -- "derniere recherche restee bredouille il y a Xh,
+    prochaine tentative dans Yh". None si la cible n'a jamais echoue ou vient de trouver
+    une release (cle supprimee)."""
+    snapshots = await get_backoff_snapshots([(source_type, source_id, scope, season_number, episode_number)])
+    return snapshots[0]
 
 
 async def _persist_result(

@@ -147,6 +147,9 @@ export interface AuditProblemCounts {
 export interface AuditProblemsResponse {
   items: AuditProblemRecord[];
   counts: AuditProblemCounts;
+  limit?: number;
+  offset?: number;
+  has_more?: boolean;
 }
 
 export interface EpisodeCoverage {

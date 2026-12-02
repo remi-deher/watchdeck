@@ -1,5 +1,5 @@
-import type { AuditProblemsResponse } from '@/types/generated/mediaAvailability';
 import { computed, ref, watch } from 'vue';
+import { refDebounced } from '@vueuse/core';
 import { useQuery, useQueryClient } from '@tanstack/vue-query';
 import { api } from '@/api';
 import { humanizeError } from '@/utils/apiError';
@@ -17,7 +17,10 @@ const emptyCounts = (): AuditCounts => ({
 /** Anomalies que l'alignement des pistes corrige : elles disparaissent apres coup. */
 const FIXED_BY_ALIGNMENT = ['audio_secondary', 'forced_sub_not_default', 'sub_fr_not_default'];
 
-interface AuditResponse { items?: AuditItem[]; counts?: AuditCounts }
+interface AuditResponse { items?: AuditItem[]; counts?: AuditCounts; limit?: number; offset?: number; has_more?: boolean }
+interface AuditFilters { query?: string; mediaType?: string }
+
+const AUDIT_PAGE = 100;
 
 
 export const VF_AUDIT_KEY = ['vf-upgrades', 'audit'] as const;
@@ -28,6 +31,24 @@ function countsOf(items: readonly AuditItem[]): AuditCounts {
     next.total++;
     for (const issue of item.issues || []) {
       if (next[issue] !== undefined) next[issue]++;
+    }
+  }
+  return next;
+}
+
+/** Les compteurs serveur portent sur tout l'audit. Une correction locale les décrémente
+ *  au lieu de les recalculer sur la seule page chargée. */
+function adjustCounts(counts: AuditCounts, before: readonly AuditItem[], after: readonly AuditItem[]): AuditCounts {
+  const next = { ...counts };
+  const afterById = new Map(after.map((item) => [item.id, item]));
+  for (const item of before) {
+    const updated = afterById.get(item.id);
+    if (!updated) continue;
+    const previous = new Set(item.issues || []);
+    const current = new Set(updated.issues || []);
+    if (previous.size && current.size === 0) next.total = Math.max(0, next.total - 1);
+    for (const issue of previous) {
+      if (!current.has(issue) && next[issue] !== undefined) next[issue] = Math.max(0, next[issue] - 1);
     }
   }
   return next;
@@ -58,15 +79,31 @@ function fixedItem(item: AuditItem, patch: StreamsFixPatch): AuditItem {
  * cohérent avec le serveur. Les anciennes réponses restent corrigées par copie.
  * L'audit vit dans le cache partagé TanStack Query (`VF_AUDIT_KEY`).
  */
-export function useVfAudit(notify: Notify) {
+export function useVfAudit(notify: Notify, filters?: () => AuditFilters) {
   const queryClient = useQueryClient();
+  const requestedQuery = computed(() => (filters?.().query || '').trim());
+  const requestedType = computed(() => filters?.().mediaType || '');
+  const debouncedQuery = refDebounced(requestedQuery, 300);
+  const queryKey = computed(() => (
+    debouncedQuery.value || requestedType.value
+      ? [...VF_AUDIT_KEY, debouncedQuery.value, requestedType.value]
+      : VF_AUDIT_KEY
+  ));
+  function auditPath(offset: number): string {
+    const params = new URLSearchParams({ limit: String(AUDIT_PAGE), offset: String(offset) });
+    if (debouncedQuery.value) params.set('query', debouncedQuery.value);
+    if (requestedType.value) params.set('media_type', requestedType.value);
+    return `/api/vf-upgrades/audit?${params}`;
+  }
   const auditQuery = useQuery({
-    queryKey: VF_AUDIT_KEY,
-    queryFn: ({ signal }) => api<AuditProblemsResponse>('/api/vf-upgrades/audit', { signal }),
+    queryKey,
+    queryFn: ({ signal }) => api<AuditResponse>(auditPath(0), { signal }),
   });
   watch(auditQuery.error, (e) => { if (e) notify(humanizeError(e), 'error'); });
   const items = computed<AuditItem[]>(() => auditQuery.data.value?.items || []);
   const counts = computed<AuditCounts>(() => ({ ...emptyCounts(), ...auditQuery.data.value?.counts }));
+  const hasMore = computed(() => Boolean(auditQuery.data.value?.has_more));
+  const loadingMore = ref(false);
   /** Premier chargement seulement : une relecture laisse l'audit affiche. */
   const loading = computed(() => auditQuery.isPending.value && auditQuery.isFetching.value);
   const fixingAll = ref(false);
@@ -82,16 +119,37 @@ export function useVfAudit(notify: Notify) {
   /** Corrige des medias dans le cache et recalcule les compteurs. */
   function applyFixes(ids: readonly number[], patch: StreamsFixPatch = {}): void {
     const wanted = new Set(ids);
-    const current = queryClient.getQueryData<AuditResponse>(VF_AUDIT_KEY);
+    const current = queryClient.getQueryData<AuditResponse>(queryKey.value);
     if (current?.items?.some(item => wanted.has(item.id) && (item.availability || item.problems))) {
       void queryClient.invalidateQueries({ queryKey: VF_AUDIT_KEY });
       return;
     }
-    queryClient.setQueryData<AuditResponse>(VF_AUDIT_KEY, (data) => {
+    queryClient.setQueryData<AuditResponse>(queryKey.value, (data) => {
       if (!data?.items?.some((item) => wanted.has(item.id))) return data;
       const next = data.items.map((item) => (wanted.has(item.id) ? fixedItem(item, patch) : item));
-      return { ...data, items: next, counts: countsOf(next) };
+      return { ...data, items: next, counts: data.counts ? adjustCounts(data.counts, data.items, next) : countsOf(next) };
     });
+  }
+
+  async function loadMore(): Promise<void> {
+    const data = queryClient.getQueryData<AuditResponse>(queryKey.value);
+    if (!data?.has_more || loadingMore.value) return;
+    loadingMore.value = true;
+    try {
+      const start = (data.offset || 0) + (data.limit || AUDIT_PAGE);
+      const next = await api<AuditResponse>(auditPath(start));
+      queryClient.setQueryData<AuditResponse>(queryKey.value, {
+        ...next,
+        items: [...(data.items || []), ...(next.items || [])],
+        counts: next.counts || data.counts,
+        offset: data.offset || 0,
+        limit: start + (next.limit || AUDIT_PAGE) - (data.offset || 0),
+      });
+    } catch (e) {
+      notify(humanizeError(e), 'error');
+    } finally {
+      loadingMore.value = false;
+    }
   }
 
   function applyStreamsFixInPlace(itemId: number, patch: StreamsFixPatch = {}): void {
@@ -129,5 +187,8 @@ export function useVfAudit(notify: Notify) {
     }
   }
 
-  return { items, counts, loading, fixingAll, totalCount, eligibleFixCount, load, applyStreamsFixInPlace, fixAll, searchSubtitles };
+  return {
+    items, counts, loading, loadingMore, hasMore, fixingAll, totalCount, eligibleFixCount,
+    load, loadMore, applyStreamsFixInPlace, fixAll, searchSubtitles,
+  };
 }

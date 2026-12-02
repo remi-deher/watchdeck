@@ -119,6 +119,7 @@ const {
   firstPageUrl: () => catalogEndpoint({
     query: query.value, mediaType: mediaType.value, sortBy: sortBy.value,
     sourceKey: sourceKey.value, section: section.value, genre: genre.value,
+    availability: availability.value,
   }, 1),
   syncUrl: syncExplorerUrl,
   availability,

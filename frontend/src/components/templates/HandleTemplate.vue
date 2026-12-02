@@ -43,7 +43,11 @@
         @note="(target, value) => emit('note', target, value)"
         @action="(target, key) => emit('action', target, key)"
       />
-      <li v-if="hidden > 0" class="handle__more"><button type="button" @click="limit += pageSize">+ {{ hidden }} {{ hidden > 1 ? 'autres' : 'autre' }}</button></li>
+      <li v-if="hidden > 0 || hasMore" class="handle__more">
+        <button type="button" :disabled="loadingMore" @click="revealMore">
+          {{ hidden > 0 ? `+ ${hidden} ${hidden > 1 ? 'autres' : 'autre'}` : 'Voir la suite' }}
+        </button>
+      </li>
     </ul>
     <UiEmptyState v-else :icon="CheckCircle2" :title="text.empty" :message="text.emptyDetail" />
   </div>
@@ -74,8 +78,11 @@ const props = withDefaults(
     pageSize?: number;
     /** Type de probleme choisi a l'arrivee (un lien qui mene deja filtre). */
     initialIssue?: string;
+    /** Le serveur a encore une page au-delà des éléments déjà reçus. */
+    hasMore?: boolean;
+    loadingMore?: boolean;
   }>(),
-  { issues: () => [], selectionActions: () => [], loading: false, labels: () => ({}), pageSize: 25, initialIssue: '' },
+  { issues: () => [], selectionActions: () => [], loading: false, labels: () => ({}), pageSize: 25, initialIssue: '', hasMore: false, loadingMore: false },
 );
 const emit = defineEmits<{
   note: [item: HandleItem, value: string];
@@ -84,6 +91,8 @@ const emit = defineEmits<{
   bulk: [actionKey: string, issueKey: string];
   /** Action sur la selection. */
   selection: [actionKey: string, itemKeys: string[]];
+  /** La page locale est épuisée et le serveur a la suite. */
+  'load-more': [];
 }>();
 
 const text = computed(() => ({
@@ -118,6 +127,13 @@ function toggle(key: string): void {
   if (next.has(key)) next.delete(key);
   else next.add(key);
   selected.value = next;
+}
+function revealMore(): void {
+  if (hidden.value > 0) {
+    limit.value += props.pageSize;
+    return;
+  }
+  emit('load-more');
 }
 function emitSelection(actionKey: string): void {
   emit('selection', actionKey, [...selected.value]);

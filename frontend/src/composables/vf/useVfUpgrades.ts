@@ -1,4 +1,4 @@
-import { computed, watch } from 'vue';
+import { computed, ref, watch, type Ref } from 'vue';
 import { useQuery, useQueryClient } from '@tanstack/vue-query';
 import { api } from '@/api';
 import { humanizeError } from '@/utils/apiError';
@@ -8,11 +8,29 @@ import type { Notify } from './types';
 const ACTIVE_STATES = new Set(['accepted', 'downloading', 'importing', 'awaiting_verification']);
 const HISTORY_STATES = new Set(['verified', 'dismissed', 'grabbed']);
 
+interface DashboardCounts {
+  pending?: number;
+  failed?: number;
+  in_progress?: number;
+  history?: number;
+  ignored?: number;
+  waiting_release?: number;
+}
+
 interface DashboardResponse {
   items?: VfUpgradeItem[];
   scan?: Record<string, unknown>;
   waiting_total?: number;
+  suggestions_total?: number;
+  suggestions_limit?: number;
+  suggestions_offset?: number;
+  /** Décalage déjà consommé, y compris les pages ajoutées dans le cache. */
+  next_offset?: number;
+  has_more?: boolean;
+  counts?: DashboardCounts;
 }
+
+const SUGGESTIONS_PAGE = 200;
 
 /**
  * Suggestions de releases VF (onglet « Releases & Telechargements »).
@@ -27,12 +45,26 @@ interface DashboardResponse {
  */
 const VF_UPGRADES_KEY = ['vf-upgrades', 'dashboard'] as const;
 
-export function useVfUpgrades(notify: Notify, undoable: (message: string, label: string, undo: () => void | Promise<void>) => unknown) {
+export function useVfUpgrades(
+  notify: Notify,
+  undoable: (message: string, label: string, undo: () => void | Promise<void>) => unknown,
+  view: Ref<string> = ref('open'),
+) {
   const queryClient = useQueryClient();
+  function dashboardPath(offset = 0): string {
+    const params = new URLSearchParams({
+      suggestions_limit: String(SUGGESTIONS_PAGE),
+      suggestions_offset: String(offset),
+      view: view.value,
+      waiting_limit: view.value === 'history' ? '0' : String(SUGGESTIONS_PAGE),
+    });
+    return `/api/vf-upgrades/dashboard?${params}`;
+  }
   const dashboardQuery = useQuery({
     queryKey: VF_UPGRADES_KEY,
-    queryFn: ({ signal }) => api<DashboardResponse>('/api/vf-upgrades/dashboard', { signal }),
+    queryFn: ({ signal }) => api<DashboardResponse>(dashboardPath(), { signal }),
   });
+  watch(view, () => { void dashboardQuery.refetch(); });
   watch(dashboardQuery.error, (e) => { if (e) notify(humanizeError(e), 'error'); });
   const items = computed<VfUpgradeItem[]>(() => dashboardQuery.data.value?.items || []);
   const scan = computed<Record<string, unknown>>(() => dashboardQuery.data.value?.scan || {});
@@ -48,18 +80,42 @@ export function useVfUpgrades(notify: Notify, undoable: (message: string, label:
     queryClient.setQueryData<DashboardResponse>(VF_UPGRADES_KEY, (data) => (data ? { ...data, items: update(data.items || []) } : data));
   }
 
-  const countWhere = (predicate: (item: VfUpgradeItem) => boolean) => computed(() => items.value.filter(predicate).length);
-  const pendingCount = countWhere((item) => item.status === 'pending' && !item.is_ignored);
-  const waitingReleaseCount = countWhere((item) => item.status === 'waiting_release');
-  const inProgressCount = countWhere((item) => ACTIVE_STATES.has(item.status));
-  const failedCount = countWhere((item) => item.status === 'failed');
-  const historyCount = countWhere((item) => HISTORY_STATES.has(item.status) && !item.is_ignored);
-  const ignoredCount = countWhere((item) => Boolean(item.is_ignored));
+  const serverCounts = computed(() => dashboardQuery.data.value?.counts);
+  const counted = (predicate: (item: VfUpgradeItem) => boolean) => items.value.filter(predicate).length;
+  const pendingCount = computed(() => serverCounts.value?.pending ?? counted((item) => item.status === 'pending' && !item.is_ignored));
+  const waitingReleaseCount = computed(() => counted((item) => item.status === 'waiting_release'));
+  const inProgressCount = computed(() => serverCounts.value?.in_progress ?? counted((item) => ACTIVE_STATES.has(item.status)));
+  const failedCount = computed(() => serverCounts.value?.failed ?? counted((item) => item.status === 'failed'));
+  const historyCount = computed(() => serverCounts.value?.history ?? counted((item) => HISTORY_STATES.has(item.status) && !item.is_ignored));
+  const ignoredCount = computed(() => serverCounts.value?.ignored ?? counted((item) => Boolean(item.is_ignored)));
+  const hasMore = computed(() => Boolean(dashboardQuery.data.value?.has_more));
+  const loadingMore = ref(false);
 
   /** Relit la liste ; un echec est signale par `notify`, jamais leve. `silent` est garde
    *  pour les appelants : la liste deja affichee reste en place pendant la relecture. */
   async function load(_options: { silent?: boolean } = {}): Promise<void> {
     await dashboardQuery.refetch();
+  }
+
+  async function loadMore(): Promise<void> {
+    const data = dashboardQuery.data.value;
+    if (!data?.has_more || loadingMore.value) return;
+    loadingMore.value = true;
+    try {
+      const start = data.next_offset ?? ((data.suggestions_offset || 0) + (data.suggestions_limit || SUGGESTIONS_PAGE));
+      const next = await api<DashboardResponse>(dashboardPath(start));
+      queryClient.setQueryData<DashboardResponse>(VF_UPGRADES_KEY, {
+        ...next,
+        items: [...(data.items || []), ...(next.items || [])],
+        counts: data.counts || next.counts,
+        suggestions_offset: data.suggestions_offset || 0,
+        next_offset: start + (next.suggestions_limit || SUGGESTIONS_PAGE),
+      });
+    } catch (e) {
+      notify(humanizeError(e), 'error');
+    } finally {
+      loadingMore.value = false;
+    }
   }
 
   async function restore(item: VfUpgradeItem): Promise<void> {
@@ -112,8 +168,8 @@ export function useVfUpgrades(notify: Notify, undoable: (message: string, label:
   }
 
   return {
-    items, scan, loading, waitingTruncated,
+    items, scan, loading, loadingMore, hasMore, waitingTruncated,
     pendingCount, waitingReleaseCount, inProgressCount, failedCount, historyCount, ignoredCount,
-    load, dismiss, restore, ignoreMedia, maintenance, patchStatus,
+    load, loadMore, dismiss, restore, ignoreMedia, maintenance, patchStatus,
   };
 }

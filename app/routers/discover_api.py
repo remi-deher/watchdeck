@@ -115,6 +115,33 @@ def _page_response(payload: dict, paginated: bool):
     return payload if paginated else payload["items"]
 
 
+def _in_plex(item: dict) -> bool:
+    raw = item.get("availability")
+    plex = getattr(raw, "plex", None)
+    if plex is None and isinstance(raw, dict):
+        plex = raw.get("plex")
+    return plex == "present"
+
+
+def _matches_availability(item: dict, availability: str) -> bool:
+    """Même règle que le filtre Disponibilité d'Explorer (`useDiscoverCatalog`)."""
+    in_plex = _in_plex(item)
+    if availability == "available":
+        return in_plex
+    if availability == "requested":
+        return bool(item.get("requested")) and not in_plex
+    if availability == "new":
+        return not item.get("requested") and not in_plex
+    return True
+
+
+def _filter_availability(payload: dict, availability: str | None) -> dict:
+    if availability not in {"available", "requested", "new"}:
+        return payload
+    payload["items"] = [item for item in payload.get("items") or [] if _matches_availability(item, availability)]
+    return payload
+
+
 async def _discovery_region(db: AsyncSession) -> str:
     settings = (await db.execute(select(Settings))).scalars().first()
     region = ((settings.tmdb_region if settings else None) or tmdb.REGION).strip().upper()
@@ -600,6 +627,7 @@ async def get_source_media(
     media_type: Literal["all", "movie", "show"] = "all",
     sort_by: Literal["popularity.desc", "primary_release_date.desc", "vote_average.desc"] = "popularity.desc",
     page: int = Query(1, ge=1, le=500),
+    availability: Literal["available", "requested", "new"] | None = None,
     db: AsyncSession = Depends(get_db_async),
 ):
     region = await _discovery_region(db)
@@ -611,7 +639,7 @@ async def get_source_media(
         else:
             payload = await tmdb.discover_by_source(db, kind, source_id, media_type, page, region, sort_by=sort_by)
             await cache.set_json(cache_key, {"payload": payload}, ttl_seconds=HOME_CACHE_TTL_SECONDS)
-        return await _annotate_page(db, payload)
+        return _filter_availability(await _annotate_page(db, payload), availability)
     except Exception as exc:
         _guard(exc)
 
@@ -622,11 +650,12 @@ async def get_trending(
     window: Literal["day", "week"] = "week",
     page: int = Query(1, ge=1, le=500),
     paginated: bool = False,
+    availability: Literal["available", "requested", "new"] | None = None,
     db: AsyncSession = Depends(get_db_async),
 ):
     try:
         payload = await _annotate_page(db, await tmdb.trending(db, media_type, window, page))
-        return _page_response(payload, paginated)
+        return _page_response(_filter_availability(payload, availability), paginated)
     except Exception as e:
         _guard(e)
 
@@ -636,11 +665,12 @@ async def get_popular(
     media_type: Literal["all", "movie", "show"] = "movie",
     page: int = Query(1, ge=1, le=500),
     paginated: bool = False,
+    availability: Literal["available", "requested", "new"] | None = None,
     db: AsyncSession = Depends(get_db_async),
 ):
     try:
         payload = await _annotate_page(db, await tmdb.popular(db, media_type, page, await _discovery_region(db)))
-        return _page_response(payload, paginated)
+        return _page_response(_filter_availability(payload, availability), paginated)
     except Exception as e:
         _guard(e)
 
@@ -650,6 +680,7 @@ async def get_coming_soon(
     media_type: Literal["all", "movie", "show"] = "movie",
     page: int = Query(1, ge=1, le=500),
     paginated: bool = False,
+    availability: Literal["available", "requested", "new"] | None = None,
     db: AsyncSession = Depends(get_db_async),
 ):
     try:
@@ -657,7 +688,7 @@ async def get_coming_soon(
             db,
             await tmdb.coming_soon(db, media_type, page, await _discovery_region(db)),
         )
-        return _page_response(payload, paginated)
+        return _page_response(_filter_availability(payload, availability), paginated)
     except Exception as e:
         _guard(e)
 
@@ -677,6 +708,7 @@ async def get_discover(
     sort_by: Literal["popularity.desc", "vote_average.desc", "primary_release_date.desc"] = "popularity.desc",
     page: int = Query(1, ge=1, le=500),
     paginated: bool = False,
+    availability: Literal["available", "requested", "new"] | None = None,
     db: AsyncSession = Depends(get_db_async),
 ):
     try:
@@ -684,7 +716,7 @@ async def get_discover(
             db,
             await tmdb.discover(db, media_type, genre, sort_by, page, await _discovery_region(db)),
         )
-        return _page_response(payload, paginated)
+        return _page_response(_filter_availability(payload, availability), paginated)
     except Exception as e:
         _guard(e)
 
@@ -695,11 +727,12 @@ async def get_search(
     media_type: Literal["all", "movie", "show"] = "all",
     page: int = Query(1, ge=1, le=500),
     paginated: bool = False,
+    availability: Literal["available", "requested", "new"] | None = None,
     db: AsyncSession = Depends(get_db_async),
 ):
     try:
         payload = await _annotate_page(db, await tmdb.search(db, query, page, media_type))
-        return _page_response(payload, paginated)
+        return _page_response(_filter_availability(payload, availability), paginated)
     except Exception as e:
         _guard(e)
 
