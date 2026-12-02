@@ -153,11 +153,20 @@ async def run_search_command(
 
 
 async def get_all_media(url: str, api_key: str, *, resource: str) -> list[dict]:
-    """Retourne la liste complète des médias connus de *arr (pour le scan de fallback)."""
-    client = ArrClient(url, api_key, timeout=15)
-    resp = await client.get(f"/api/v3/{resource}")
-    resp.raise_for_status()
-    return resp.json()
+    """Liste complète des médias *arr, via le cache de catalogue (90 s).
+
+    Orphelins, suivi des demandes et sync Plex passaient chacun par un téléchargement
+    de plusieurs Mo. Le cache est le même que les lookups (`arr_catalog`) : un seul
+    téléchargement par instance tant qu'il est frais. None (instance injoignable et
+    rien en cache) reste une erreur, comme l'appel HTTP d'avant.
+    """
+    from . import arr_catalog
+
+    arr_type = "sonarr" if resource == "series" else "radarr"
+    data = await arr_catalog.get_catalog(arr_type, url, api_key)
+    if data is None:
+        raise RuntimeError(f"Catalogue {arr_type} indisponible")
+    return data
 
 
 async def get_media_by_id(url: str, api_key: str, arr_id: int, *, resource: str) -> dict | None:

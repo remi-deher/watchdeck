@@ -18,6 +18,7 @@ from functools import partial
 
 import httpx
 
+from ..cache import cache
 from . import arr_catalog, arr_common
 from .arr_common import normalize_title as _norm_title
 from .arr_http_client import ArrClient
@@ -108,17 +109,12 @@ async def add_series(
         if folders:
             root_folder = folders[0]["path"]
 
-    # Vérification d'existence avant ajout pour retourner already_existed=True
-    try:
-        client = ArrClient(url, api_key, timeout=15)
-        existing = await client.get("/api/v3/series")
-        existing.raise_for_status()
-        for s in existing.json():
-            if str(s.get("tvdbId")) == str(tvdb_id):
-                logger.info(f"'{item['title']}' already in Sonarr (id={s['id']})")
-                return s["id"], True, s.get("titleSlug")
-    except httpx.HTTPError:
-        pass
+    # Vérification d'existence avant ajout. Le catalogue en cache évite de retélécharger
+    # toute la liste (plusieurs Mo) à chaque création de demande.
+    for series in await arr_catalog.get_catalog("sonarr", url, api_key) or []:
+        if str(series.get("tvdbId")) == str(tvdb_id):
+            logger.info(f"'{item['title']}' already in Sonarr (id={series['id']})")
+            return series["id"], True, series.get("titleSlug")
 
     selected_seasons = item.get("seasons")
     seasons_payload = []
@@ -535,20 +531,35 @@ async def _get_releases_all_seasons(url: str, api_key: str, series_id: int) -> l
     return [release for season_releases in results for release in season_releases]
 
 
+_EPISODE_CACHE_TTL = 60
+
+
+def _episodes_cache_key(url: str, series_id: int) -> str:
+    return f"watchdeck:sonarr:episodes:v1:{url.rstrip('/')}:{series_id}"
+
+
 async def get_episodes(url: str, api_key: str, series_id: int) -> list[dict]:
     """Retourne tous les épisodes d'une série Sonarr (saison, numéro, titre, présence fichier).
 
     Utilisé pour le détail VF par saison/épisode : Sonarr donne la liste attendue
     complète (y compris épisodes non encore téléchargés), Plex fournit la VF réelle.
+    L'enveloppe de la fiche et chaque saison ouverte redemandaient cette liste :
+    elle est gardée une minute, partagée par les workers quand Redis est là.
     """
-    url.rstrip("/")
+    key = _episodes_cache_key(url, series_id)
+    cached = await cache.get_json(key)
+    if cached and isinstance(cached.get("items"), list):
+        return cached["items"]
     client = ArrClient(url, api_key, timeout=20)
     resp = await client.get(
         "/api/v3/episode",
         params={"seriesId": series_id},
     )
     resp.raise_for_status()
-    return resp.json()
+    data = resp.json()
+    episodes = data if isinstance(data, list) else []
+    await cache.set_json(key, {"items": episodes}, ttl_seconds=_EPISODE_CACHE_TTL)
+    return episodes
 
 
 async def get_episode_files(url: str, api_key: str, series_id: int) -> list[dict]:

@@ -74,7 +74,7 @@ export function useActivityHistory(days: Ref<number>, currentView: Ref<string>) 
       if (!isDefaultView.value) return undefined;
       return readCacheEntry<HistoryPage>(historyCacheKey(), { maxAgeMs: HISTORY_CACHE_MAX_AGE_MS })?.savedAt;
     },
-    enabled:computed(()=>currentView.value==='history'||currentView.value==='live'),
+    enabled:computed(()=>currentView.value==='history'),
     placeholderData:keepPreviousData,
     staleTime:30_000,
   });

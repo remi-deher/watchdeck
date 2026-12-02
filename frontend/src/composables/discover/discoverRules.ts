@@ -66,6 +66,7 @@ export interface CatalogRequest {
   sourceKey: string;
   section: string;
   genre: string;
+  availability?: string;
 }
 
 /** Adresse d'une page du catalogue, selon la recherche, le diffuseur ou la section. */
@@ -73,20 +74,21 @@ export function catalogEndpoint(request: CatalogRequest, targetPage: number): st
   const type = `media_type=${request.mediaType}`;
   const pagination = `page=${targetPage}&paginated=true`;
   const sortParam = request.sortBy ? `&sort_by=${request.sortBy}` : '';
+  const availability = request.availability ? `&availability=${encodeURIComponent(request.availability)}` : '';
   const q = request.query.trim();
-  if (q) return `/api/discover/search?query=${encodeURIComponent(q)}&${type}&${pagination}`;
+  if (q) return `/api/discover/search?query=${encodeURIComponent(q)}&${type}&${pagination}${availability}`;
   if (request.sourceKey) {
     const [kind, id] = request.sourceKey.split(':');
-    return `/api/discover/source/${kind}/${id}?${type}&${pagination}${sortParam}`;
+    return `/api/discover/source/${kind}/${id}?${type}&${pagination}${sortParam}${availability}`;
   }
   // Dès qu'un genre est sélectionné ou qu'un tri spécifique est demandé, on interroge le catalogue /discover
   if (request.genre || (request.sortBy && request.sortBy !== 'popularity.desc')) {
-    return `/api/discover/discover?${type}&${pagination}${request.genre ? `&genre=${request.genre}` : ''}${sortParam}`;
+    return `/api/discover/discover?${type}&${pagination}${request.genre ? `&genre=${request.genre}` : ''}${sortParam}${availability}`;
   }
-  if (request.section === 'trending') return `/api/discover/trending?${type}&${pagination}`;
-  if (request.section === 'popular') return `/api/discover/popular?${type}&${pagination}`;
-  if (request.section === 'coming-soon') return `/api/discover/coming-soon?${type}&${pagination}`;
-  return `/api/discover/discover?${type}&${pagination}${sortParam}`;
+  if (request.section === 'trending') return `/api/discover/trending?${type}&${pagination}${availability}`;
+  if (request.section === 'popular') return `/api/discover/popular?${type}&${pagination}${availability}`;
+  if (request.section === 'coming-soon') return `/api/discover/coming-soon?${type}&${pagination}${availability}`;
+  return `/api/discover/discover?${type}&${pagination}${sortParam}${availability}`;
 }
 
 export function detailPath(item: any) {
