@@ -1,8 +1,8 @@
 <template>
   <!-- Contenu de la section du serveur Plex principal : adresse, jeton (ou connexion SSO),
        Universal Watchlist, certificat. Le test lit la configuration enregistree. -->
-  <UiField :error="validationErrors.plex_url" label="URL" hint="Adresse locale de votre serveur Plex (pas app.plex.tv), ex. http://192.168.1.10:32400 ou http://plex:32400 en Docker." v-slot="field"><input :id="field.id" v-model="form.plex_url" type="url" placeholder="http://plex:32400" :aria-describedby="field.describedBy"></UiField>
-  <SecretField v-model="form.plex_token" label="Token" hint="Jeton d'authentification Plex (X-Plex-Token). Le plus simple est d'utiliser la connexion Plex SSO, qui le récupère automatiquement." :configured="Boolean(secretsPresent.plex_token)" />
+  <UiField :error="plexUrlError" label="URL" hint="Adresse locale de votre serveur Plex (pas app.plex.tv), ex. http://192.168.1.10:32400 ou http://plex:32400 en Docker." v-slot="field"><input :id="field.id" v-model="form.plex_url" type="url" placeholder="http://plex:32400" :aria-describedby="field.describedBy"></UiField>
+  <SecretField v-model="form.plex_token" label="Token" hint="Jeton d'authentification Plex (X-Plex-Token). Le plus simple est d'utiliser la connexion Plex SSO, qui le récupère automatiquement." :configured="plexTokenConfigured" />
   <ConfigureField label="Connexion Plex SSO" help="Ouvre plex.tv pour autoriser Watchdeck ; le jeton est récupéré automatiquement.">
     <UiButton @click="startPlexSso"><LogIn />Connexion Plex SSO</UiButton>
   </ConfigureField>
@@ -27,6 +27,10 @@ import UiButton from '@/components/ui/UiButton.vue';
 import UiField from '@/components/ui/UiField.vue';
 import { useConnectionTest } from '@/composables/useConnectionTest';
 import { testResultOf, useConnectionsStatus } from './connectionsStatus';
+
+/* Accès via computed : vue-tsc 3.3.14 réduit ces records à string / Boolean dans le template. */
+const plexUrlError = computed(() => validationErrors.plex_url || '');
+const plexTokenConfigured = computed(() => Boolean(secretsPresent.plex_token));
 
 /* L'état réel lu par la zone (`useConnectionsStatus`) tient lieu de dernier résultat de test. */
 const connections = useConnectionsStatus();
