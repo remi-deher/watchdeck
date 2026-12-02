@@ -1,13 +1,13 @@
 """Index VF and subtitle status on library items.
 
-Revision ID: 0056_library_vf_indexes
-Revises: 0055_collection_projections
+Revision ID: 0057_library_vf_indexes
+Revises: 0056_indexer_alerts_muted
 """
 
 from alembic import op
 
-revision = "0056_library_vf_indexes"
-down_revision = "0055_collection_projections"
+revision = "0057_library_vf_indexes"
+down_revision = "0056_indexer_alerts_muted"
 branch_labels = None
 depends_on = None
 

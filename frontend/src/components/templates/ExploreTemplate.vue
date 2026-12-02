@@ -145,8 +145,9 @@ const keyOf = (item: T, index: number) => (props.itemKey ? props.itemKey(item, i
 const FIRST_PAGE_VIRTUAL_THRESHOLD = 48;
 /* En ligne pour l'emporter sur la regle de MediaGrid (`content-visibility: auto` sur ses
    enfants) : hors ecran, l'intercalaire prendrait la taille d'une affiche, pas celle des
-   lignes qu'il remplace. */
-const SPACER_STYLE = { gridColumn: '1 / -1', contentVisibility: 'visible', containIntrinsicSize: 'none' } as const;
+   lignes qu'il remplace. `overflow-anchor: none` empeche le navigateur de compenser le
+   changement de hauteur de l'intercalaire en deplacant le defilement. */
+const SPACER_STYLE = { gridColumn: '1 / -1', contentVisibility: 'visible', containIntrinsicSize: 'none', overflowAnchor: 'none' } as const;
 const collection = ref<any>(null);
 const gridElement = ref<HTMLElement | null>(null);
 const itemsList = computed<readonly T[]>(() => props.items);
