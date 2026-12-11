@@ -79,6 +79,13 @@ class ArrInstance(Base):
     # Serveur Plex qui recoit les imports de cette instance (ex: Radarr 4K -> Plex 4K) :
     # c'est lui qu'on previent d'un import. NULL = serveur principal.
     plex_server_id: Mapped[Optional[int]] = mapped_column(ForeignKey("plex_servers.id", ondelete="SET NULL"))
+    # Instance mandataire que celle-ci suit (meme type, Sonarr/Radarr). Une suiveuse ne lance
+    # jamais de recherche : elle recoit le media une fois que son mandataire l'a importe, ce
+    # qui evite deux telechargements simultanes vers une seedbox partagee. NULL = independante.
+    leader_id: Mapped[Optional[int]] = mapped_column(ForeignKey("arr_instances.id", ondelete="SET NULL"))
+    # Suiveuse Sonarr : surveiller quand meme les episodes. Sans RSS coupe, elle chercherait
+    # alors elle-meme les prochains episodes (doublons). Desactive par defaut.
+    follower_monitor: Mapped[bool] = mapped_column(default=False)
 
 
 class DownloadClient(Base):
