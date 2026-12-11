@@ -88,6 +88,31 @@ describe('instance *arr', () => {
     expect(field(definition, 'settings', 'plex_server_id').when({})).toBe(true);
     expect(field(definition, 'settings', 'plex_server_id').options({}).map((o) => o.value)).toEqual(['', '2']);
   });
+
+  it('propose comme mandataire une instance du même type qui ne suit personne', async () => {
+    api.mockImplementation(async (path) => {
+      if (path === '/api/arr-instances') {
+        return [
+          { id: 1, name: 'Radarr local', arr_type: 'radarr', leader_id: null },
+          { id: 2, name: 'Radarr seedbox', arr_type: 'radarr', leader_id: 1 },
+          { id: 3, name: 'Moi', arr_type: 'radarr', leader_id: null },
+          { id: 4, name: 'Sonarr local', arr_type: 'sonarr', leader_id: null },
+        ];
+      }
+      return [];
+    });
+    const definition = serviceForm(3, () => {});
+    await definition.steps.find((s) => s.key === 'settings').onEnter({ arr_type: 'radarr', url: 'http://r', api_key: '' });
+    expect(field(definition, 'settings', 'leader_id').options({})).toEqual([
+      { value: '', label: 'Lance ses propres recherches' },
+      { value: '1', label: 'Suit Radarr local' },
+    ]);
+    // Une suiveuse n'est pas l'instance par défaut ; la surveillance des épisodes n'existe qu'en Sonarr.
+    expect(field(definition, 'settings', 'is_default').when({ leader_id: '1' })).toBe(false);
+    expect(field(definition, 'settings', 'follower_monitor').when({ arr_type: 'radarr', leader_id: '1' })).toBe(false);
+    expect(field(definition, 'settings', 'follower_monitor').when({ arr_type: 'sonarr', leader_id: '1' })).toBe(true);
+    expect(field(definition, 'settings', 'follower_monitor_note').when({ arr_type: 'sonarr', leader_id: '1', follower_monitor: true })).toBe(true);
+  });
 });
 
 describe('serveur Plex', () => {

@@ -4,7 +4,7 @@
 
     :items="arrInstances"
 
-    :item-subtitle="(item: any) => [item.arr_type === 'fileflows' ? 'FileFlows' : capitalize(item.arr_type), item.url].filter(Boolean).join(' · ')"
+    :item-subtitle="(item: any) => [item.arr_type === 'fileflows' ? 'FileFlows' : capitalize(item.arr_type), item.url, roleOf(item)].filter(Boolean).join(' · ')"
 
     empty-label="Aucune instance configurée."
 
@@ -55,6 +55,13 @@ const connections = useConnectionsStatus();
 
 
 function capitalize(value: string): string { return value ? value.charAt(0).toUpperCase() + value.slice(1) : ''; }
+
+/* Mandataire / suiveuse : dit qui lance les recherches quand plusieurs instances partagent un client. */
+function roleOf(item: any): string {
+  const list = arrInstances.value || [];
+  if (item.leader_id != null) return `Suit ${list.find((other: any) => other.id === item.leader_id)?.name ?? 'une autre instance'}`;
+  return list.some((other: any) => other.leader_id === item.id) ? 'Mandataire' : '';
+}
 
 const { dialog: confirmDialog, askConfirm, resolveConfirm } = useConfirm();
 

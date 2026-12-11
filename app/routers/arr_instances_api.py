@@ -39,6 +39,10 @@ class ArrInstanceCreate(BaseModel):
     indexer_ids: Optional[str] = None
     # Serveur Plex vers lequel cette instance importe ; vide = serveur principal.
     plex_server_id: Optional[int] = None
+    # Mandataire suivi (meme type) ; vide = instance independante.
+    leader_id: Optional[int] = None
+    # Suiveuse Sonarr : surveiller quand meme les episodes (RSS a couper cote Sonarr).
+    follower_monitor: Optional[bool] = False
 
 
 class TestArrInstanceBody(BaseModel):
@@ -68,6 +72,8 @@ def public_instance(inst: ArrInstance) -> dict[str, Any]:
         "is_default": inst.is_default,
         "indexer_ids": inst.indexer_ids,
         "plex_server_id": inst.plex_server_id,
+        "leader_id": inst.leader_id,
+        "follower_monitor": inst.follower_monitor,
     }
 
 
@@ -111,9 +117,43 @@ async def arr_capabilities(db: AsyncSession = Depends(get_db_async)):
     }
 
 
-async def _instance_values(db: AsyncSession, data: ArrInstanceCreate) -> dict:
+async def _leader_values(db: AsyncSession, values: dict, instance_id: Optional[int]) -> None:
+    """Verifie le role mandataire / suiveuse : un seul niveau, entre instances du meme type.
+
+    Une suiveuse n'est jamais l'instance par defaut : les demandes partent vers son mandataire.
+    """
+    if values.get("arr_type") not in {"sonarr", "radarr"}:
+        values["leader_id"] = None
+    followers = []
+    if instance_id is not None:
+        followers = (await db.execute(select(ArrInstance).filter(ArrInstance.leader_id == instance_id))).scalars().all()
+        if followers and any(f.arr_type != values.get("arr_type") for f in followers):
+            raise HTTPException(422, "Des instances suivent celle-ci : son type ne peut pas changer")
+    leader_id = values.get("leader_id")
+    if leader_id is None:
+        values["follower_monitor"] = False
+        return
+    if leader_id == instance_id:
+        raise HTTPException(422, "Une instance ne peut pas se suivre elle-même")
+    if followers:
+        raise HTTPException(422, "Des instances suivent celle-ci : elle ne peut pas en suivre une autre")
+    leader = (await db.execute(select(ArrInstance).filter(ArrInstance.id == leader_id))).scalars().first()
+    if leader is None:
+        raise HTTPException(422, "Instance mandataire introuvable")
+    if leader.arr_type != values.get("arr_type"):
+        raise HTTPException(422, "Le mandataire doit être du même type")
+    if leader.leader_id is not None:
+        raise HTTPException(422, "Le mandataire choisi suit déjà une autre instance")
+    values["is_default"] = False
+    if values.get("arr_type") != "sonarr":
+        values["follower_monitor"] = False
+
+
+async def _instance_values(db: AsyncSession, data: ArrInstanceCreate, instance_id: Optional[int] = None) -> dict:
     """Valeurs a enregistrer ; le serveur principal se note NULL, comme ailleurs."""
     values = data.model_dump()
+    values["follower_monitor"] = bool(values.get("follower_monitor"))
+    await _leader_values(db, values, instance_id)
     # Une instance par defaut n'a de sens que pour choisir un Sonarr/Radarr ; FileFlows n'en a pas.
     if values.get("arr_type") == "fileflows":
         values["is_default"] = False
@@ -149,7 +189,9 @@ async def create_arr_instance(data: ArrInstanceCreate, db: AsyncSession = Depend
 
 @router.put("/arr-instances/{instance_id}")
 async def update_arr_instance(instance_id: int, data: ArrInstanceCreate, db: AsyncSession = Depends(get_db_async)):
-    inst, affected_types = await configuration.update_arr_instance(db, instance_id, await _instance_values(db, data))
+    inst, affected_types = await configuration.update_arr_instance(
+        db, instance_id, await _instance_values(db, data, instance_id)
+    )
     if affected_types:
         await invalidate_arr_queue_cache()
         for arr_type in affected_types:

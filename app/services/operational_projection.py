@@ -234,6 +234,19 @@ def build_media_history(
     # etre trie par created_at croissant (requete appelante).
     seen_requests: set[int] = set()
     for event in diagnostic_events:
+        action = getattr(event, "action", None)
+        if action in ("relayed", "relay_failed"):
+            # Relais du mandataire vers une instance suiveuse (voir arr_relay).
+            events.append(
+                {
+                    "kind": "relay",
+                    "label": getattr(event, "message", None)
+                    or ("Relayé vers une suiveuse" if action == "relayed" else "Relais impossible"),
+                    "state": "completed" if action == "relayed" else "error",
+                    "occurred_at": format_datetime(getattr(event, "created_at", None)),
+                }
+            )
+            continue
         request_id = getattr(event, "request_id", None)
         if request_id in seen_requests:
             events.append(

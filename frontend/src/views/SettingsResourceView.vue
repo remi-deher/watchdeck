@@ -70,6 +70,8 @@ const CREATIONS: Record<string, { path: string; make: (id: string | null, done: 
       api_key: '',
       quality_profile_id: row.quality_profile_id == null ? '' : String(row.quality_profile_id),
       plex_server_id: row.plex_server_id == null ? '' : String(row.plex_server_id),
+      leader_id: row.leader_id == null ? '' : String(row.leader_id),
+      follower_monitor: Boolean(row.follower_monitor),
       root_folder: row.root_folder || '',
     }),
   },
