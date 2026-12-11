@@ -44,7 +44,7 @@
 <script setup lang="ts">
 import { formatDateTime as formatDate, formatRelativeDate } from '@/utils/format';
 import { computed, ref, watch } from 'vue';
-import { Check, ChevronDown, ChevronUp, RefreshCw, Sparkles, TriangleAlert } from '@lucide/vue';
+import { Check, ChevronDown, ChevronUp, RefreshCw, Share2, Sparkles, TriangleAlert } from '@lucide/vue';
 import StepTimeline, { type TimelineStep } from '@/components/ui/StepTimeline.vue';
 import UiChipGroup from '@/components/ui/UiChipGroup.vue';
 import type { RequestJourney } from '@/types/generated/mediaAvailability';
@@ -90,8 +90,8 @@ const progressLabel = computed(() => {
   return current?.label || steps.value.at(-1)?.label || '';
 });
 
-const HISTORY_ICONS: Record<string, any> = { vf_upgrade: Sparkles, file_replaced: RefreshCw, issue: TriangleAlert };
-const HISTORY_KIND_LABELS: Record<string, string> = { vf_upgrade: 'Upgrades VF', file_replaced: 'Fichiers *ARR', issue: 'Signalements' };
+const HISTORY_ICONS: Record<string, any> = { vf_upgrade: Sparkles, file_replaced: RefreshCw, issue: TriangleAlert, relay: Share2 };
+const HISTORY_KIND_LABELS: Record<string, string> = { vf_upgrade: 'Upgrades VF', file_replaced: 'Fichiers *ARR', issue: 'Signalements', relay: 'Instances suiveuses' };
 function historyIcon(event: WorkflowHistoryEvent): any {
   if (event.state === 'error') return TriangleAlert;
   if (event.kind === 'issue') return Check;

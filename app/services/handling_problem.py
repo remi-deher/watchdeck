@@ -70,11 +70,49 @@ REPORT_TYPES = {
     "subtitle": "Sous-titres",
     "missing": "Média absent",
     "wrong": "Mauvais média",
+    "relay": "Relais vers une instance suiveuse",
 }
+
+#: Signalement ecrit par Watchdeck : une suiveuse n'a pas recu le media de son mandataire.
+RELAY_ISSUE = "relay"
+
+
+def relay_problem(issue, *, can_retry: bool = False) -> dict:
+    """Une suiveuse n'a pas reçu le média : elle ne l'importera pas tant qu'on ne relance pas."""
+    state = issue.status
+    if state == "closed":
+        actions = [ProblemAction(key="open", label="Rouvrir")]
+    else:
+        actions = [
+            ProblemAction(
+                key="retry",
+                label="Relancer le relais",
+                tone="primary",
+                disabled=not can_retry,
+                title=None if can_retry else "Instance suiveuse supprimée",
+            ),
+            ProblemAction(key="closed", label="Clore"),
+        ]
+    return HandlingProblem(
+        key=f"report:{issue.id}",
+        source="report",
+        kind=RELAY_ISSUE,
+        label=REPORT_TYPES[RELAY_ISSUE],
+        state=state,
+        urgency="low" if state == "closed" else "high",
+        consequence="Relais terminé."
+        if state == "closed"
+        else (issue.message or "Une instance suiveuse n'a pas reçu ce média."),
+        proposal=None if state == "closed" else "Vérifier que l'instance est joignable, puis relancer le relais.",
+        fixable=can_retry and state != "closed",
+        actions=actions,
+    ).model_dump()
 
 
 def report_problem(issue, *, can_retry: bool = False) -> dict:
     """Un signalement est une observation utilisateur, pas un diagnostic confirmé."""
+    if issue.issue_type == RELAY_ISSUE:
+        return relay_problem(issue, can_retry=can_retry)
     state = issue.status
     actions = []
     if state == "closed":

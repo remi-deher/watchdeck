@@ -188,3 +188,35 @@ def test_request_poster_is_preserved_when_library_has_only_fanart(client, async_
     assert "fanart.jpg" in row["media"]["backdrop_url"]
     updated = client.patch(f"/api/media/issues/{issue.id}", json={"admin_note": "Vérifié"}).json()
     assert updated["media"] == row["media"]
+
+
+def test_relay_problem_retries_the_relay_not_a_search(client, async_db, monkeypatch):
+    """Un relais bloqué se relance vers sa suiveuse ; personne ne peut en créer à la main."""
+    from unittest.mock import AsyncMock
+
+    from app.models import ArrInstance
+    from app.services import arr_relay
+
+    follower = ArrInstance(name="Radarr seedbox", arr_type="radarr", url="http://r2", api_key="k", enabled=True)
+    async_db.add(follower)
+    async_db.commit()
+    issue = _issue(async_db, issue_type="relay", tmdb_id="129", reporter_name="Watchdeck", arr_instance_id=follower.id)
+    relay_one = AsyncMock(return_value=None)
+    monkeypatch.setattr(arr_relay, "relay_one", relay_one)
+
+    row = client.get("/api/media/issues").json()["items"][0]
+    assert row["problem"]["label"] == "Relais vers une instance suiveuse"
+    assert row["problem"]["actions"][0] == {
+        "key": "retry",
+        "label": "Relancer le relais",
+        "tone": "primary",
+        "disabled": False,
+        "title": None,
+    }
+
+    response = client.post(f"/api/media/issues/{issue.id}/retry").json()
+    assert response == {"success": True, "message": "Relayé vers Radarr seedbox"}
+    assert relay_one.await_args.args[1]["tmdb_id"] == "129"
+
+    created = client.post("/api/media/issues", json={"request_id": 1, "issue_type": "relay"})
+    assert created.status_code == 422
