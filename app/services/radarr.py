@@ -84,8 +84,14 @@ async def add_movie(
     item: dict,
     minimum_availability: str = "released",
     tag_ids: list[int] | None = None,
+    *,
+    search: bool = True,
+    monitored: bool = True,
 ) -> tuple[int | None, bool, str | None]:
     """Ajoute un film à Radarr, ou retourne son ID s'il existe déjà.
+
+    `search=False, monitored=False` : ajout d'une instance suiveuse (voir arr_relay), qui
+    importe le téléchargement de son mandataire sans jamais chercher elle-même.
 
     Returns:
         (radarr_id, already_existed, titleSlug)
@@ -132,8 +138,8 @@ async def add_movie(
         "qualityProfileId": quality_profile_id,
         "rootFolderPath": root_folder,
         "minimumAvailability": minimum_availability,
-        "monitored": True,
-        "addOptions": {"searchForMovie": True},
+        "monitored": monitored,
+        "addOptions": {"searchForMovie": search},
         "tags": tag_ids or [],
     }
 

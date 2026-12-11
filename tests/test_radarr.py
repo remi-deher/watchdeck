@@ -423,3 +423,16 @@ def test_queue_record_keeps_release_and_status_messages():
     assert record["release_title"] == "Film.2024.1080p-GRP"
     assert record["status_messages"] == messages
     assert _normalize_queue_record({"id": 8}, "Film")["status_messages"] == []
+
+
+@pytest.mark.asyncio
+async def test_add_movie_for_a_follower_neither_searches_nor_monitors():
+    """Suiveuse : le film arrive sans recherche ni surveillance (rien a recuperer par RSS)."""
+    client = _mock_client(get_side_effect=[_resp(200, [])], post_return=_resp(201, {"id": 12}))
+
+    with patch("app.services.arr_http_client.httpx.AsyncClient", return_value=client):
+        await add_movie(URL, KEY, 1, "/movies", ITEM, search=False, monitored=False)
+
+    payload = client.post.call_args.kwargs["json"]
+    assert payload["monitored"] is False
+    assert payload["addOptions"] == {"searchForMovie": False}

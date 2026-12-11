@@ -698,6 +698,14 @@ async def sonarr_webhook(request: Request):
         from ..services.arr_history import sync_instance_after_event
 
         asyncio.create_task(sync_instance_after_event(webhook_instance_id, "sonarr"))
+        # Mandataire : ses suiveuses reçoivent la série et importent le même téléchargement.
+        from ..services.arr_relay import relay_import
+
+        asyncio.create_task(
+            relay_import(
+                webhook_instance_id, "sonarr", {"title": title, "tvdb_id": tvdb_id, "year": series.get("year")}
+            )
+        )
         return {"status": "ok", "matched": matched}
     finally:
         await db.close()
@@ -785,6 +793,16 @@ async def radarr_webhook(request: Request):
             from ..services.arr_history import sync_instance_after_event
 
             asyncio.create_task(sync_instance_after_event(instance_id, "radarr"))
+            # Mandataire : ses suiveuses reçoivent le film et importent le même téléchargement.
+            from ..services.arr_relay import relay_import
+
+            asyncio.create_task(
+                relay_import(
+                    instance_id,
+                    "radarr",
+                    {"title": title, "tmdb_id": tmdb_id, "imdb_id": imdb_id, "year": movie.get("year")},
+                )
+            )
         return {"status": "ok", "matched": matched}
     finally:
         await db.close()

@@ -107,7 +107,7 @@ export function serviceForm(id: number | string | null, done: (message: string) 
           },
           {
             key: 'leader_note', type: 'note', label: '', when: (values) => Boolean(values.leader_id),
-            text: 'Les demandes partent vers le mandataire, seul à lancer une recherche. Une fois le téléchargement importé par lui, Watchdeck ajoute le média ici sans recherche, et cette instance l’importe depuis le client de téléchargement.',
+            text: 'Les demandes partent vers le mandataire, seul à lancer une recherche. Une fois le téléchargement importé par lui, Watchdeck ajoute le média ici sans recherche, et cette instance l’importe depuis le client de téléchargement. Le webhook Watchdeck du mandataire doit être à jour : Webhooks → « Configurer automatiquement ».',
           },
           {
             key: 'follower_monitor', type: 'toggle', label: 'Surveiller quand même les épisodes',

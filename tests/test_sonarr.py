@@ -518,3 +518,21 @@ def test_queue_record_keeps_release_title():
 
     assert record["release_title"] == "Show.S01E13.1080p-GRP"
     assert record["title"] == "Show — S01E13"
+
+
+@pytest.mark.asyncio
+async def test_add_series_for_a_follower_monitors_no_episode():
+    """Suiveuse sans surveillance : aucun episode, present ou a venir, n'est surveille."""
+    client_mock = AsyncMock()
+    client_mock.get = AsyncMock(return_value=_make_response(200, []))
+    client_mock.post = AsyncMock(return_value=_make_response(201, {"id": 42}))
+    client_mock.put = AsyncMock(return_value=_make_response(202, {"id": 42}))
+    client_mock.__aenter__ = AsyncMock(return_value=client_mock)
+    client_mock.__aexit__ = AsyncMock(return_value=False)
+
+    with patch("app.services.arr_http_client.httpx.AsyncClient", return_value=client_mock):
+        await add_series(URL, KEY, 1, "/tv", ITEM, search=False, monitor_episodes=False)
+
+    payload = client_mock.post.call_args.kwargs["json"]
+    assert payload["addOptions"] == {"searchForMissingEpisodes": False, "monitor": "none"}
+    assert payload["monitorNewItems"] == "none"
