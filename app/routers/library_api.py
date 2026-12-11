@@ -32,6 +32,7 @@ from ..models import (
 )
 from ..services import deleted_media, radarr, request_quotas, sonarr
 from ..services import seer as seer_service
+from ..services.acquisition_routing import pick_media_arr, searching_instance
 from ..services.diagnostics import record_event, update_request_context
 from ..services.email_service import build_correction_email, send_correction_notification
 from ..services.media_availability import media_availability
@@ -1197,10 +1198,10 @@ async def media_add(body: MediaAddRequest, request: Request, db: AsyncSession = 
             inst = next((i for i in instances if i.id == body.instance_id and i.arr_type == arr_type), None)
             if not inst:
                 raise HTTPException(400, f"Instance {body.instance_id} introuvable ou désactivée.")
+            # Une suiveuse ne cherche pas : la demande part vers son mandataire.
+            inst = searching_instance(inst, list(instances))
         else:
-            inst = next((i for i in instances if i.arr_type == arr_type and i.is_default), None)
-            if not inst:
-                inst = next((i for i in instances if i.arr_type == arr_type), None)
+            inst = pick_media_arr(list(instances), arr_type)
 
         if not inst:
             raise HTTPException(400, "Aucune instance Sonarr/Radarr configurée et Seer non activé.")
