@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.94.0 — 2026-12-11
+
+
+### ✨ Nouveautés
+
+- instances mandataires et suiveuses (#1019) ([b110189](https://github.com/remi-deher/watchdeck/commit/b110189a419e26ba516f00b89941f996e55e6691))
 ## 1.93.0 — 2026-12-02
 
 
@@ -34,6 +40,7 @@
 - bump @tanstack/query-async-storage-persister (#1005) ([28c1549](https://github.com/remi-deher/watchdeck/commit/28c1549403069fbf59c8ced1b06e2850f825d682))
 - bump @tanstack/vue-query from 5.107.1 to 5.108.3 (#1006) ([d88ea14](https://github.com/remi-deher/watchdeck/commit/d88ea14c6a17393ffade3e57a8f99b2357174d5b))
 - bump node from `0b36e8c` to `6bd9ab4` (#992) ([5f40f4c](https://github.com/remi-deher/watchdeck/commit/5f40f4cfdef93e0b0816a6b7adcf5a0ffe8cd54e))
+- v1.93.0 (#1012) ([069fb80](https://github.com/remi-deher/watchdeck/commit/069fb8079da34c6a3327834322478b1346baff94))
 ## 1.92.4 — 2026-11-19
 
 
