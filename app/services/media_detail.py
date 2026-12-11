@@ -330,7 +330,8 @@ async def build_media_detail(
                     .filter(
                         DiagnosticEvent.request_id.in_(request_ids),
                         DiagnosticEvent.category == "arr",
-                        DiagnosticEvent.action == "availability_detected",
+                        # Relais vers les suiveuses : l'etat de chaque instance dans le parcours.
+                        DiagnosticEvent.action.in_(("availability_detected", "relayed", "relay_failed")),
                     )
                     .order_by(DiagnosticEvent.created_at.asc())
                     .limit(200)
