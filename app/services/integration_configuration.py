@@ -50,6 +50,10 @@ async def delete_arr_instance(db: AsyncSession, instance_id: int) -> str:
     try:
         instance = await _arr_instance(db, instance_id)
         arr_type = instance.arr_type
+        # Ses suiveuses redeviennent independantes (la cle etrangere le fait aussi en PostgreSQL).
+        await db.execute(
+            sqlalchemy.update(ArrInstance).where(ArrInstance.leader_id == instance_id).values(leader_id=None)
+        )
         await db.delete(instance)
         await db.commit()
         return arr_type

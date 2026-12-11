@@ -7,6 +7,7 @@ sans rapport avec le traitement d'un evenement entrant.
 
 import logging
 from datetime import datetime, timezone
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -224,6 +225,19 @@ _WEBHOOK_EVENT_FLAGS: dict[str, dict[str, bool]] = {
 }
 
 
+def _instance_webhook_url(webhook_url: str, instance_id: int | None) -> str:
+    """URL du webhook pour une instance : `instance_id` dit au webhook qui l'appelle.
+
+    Sans lui, un import ne se rattache pas a son instance : ni serveur Plex propre, ni
+    relais d'un mandataire vers ses suiveuses (voir arr_relay).
+    """
+    if not instance_id:
+        return webhook_url
+    parts = urlsplit(webhook_url)
+    query = [(k, v) for k, v in parse_qsl(parts.query) if k != "instance_id"] + [("instance_id", str(instance_id))]
+    return urlunsplit(parts._replace(query=urlencode(query)))
+
+
 class ConfigureWebhookRequest(BaseModel):
     webhook_url: str
 
@@ -279,6 +293,7 @@ async def configure_webhook(service: str, body: ConfigureWebhookRequest, instanc
         results = []
         for inst in instances:
             entry = {"instance": inst.name, "instance_id": inst.id}
+            instance_url = _instance_webhook_url(body.webhook_url, inst.id)
             try:
                 notifications = await client.get_notifications(inst.url, inst.api_key)
             except Exception as e:
@@ -295,8 +310,8 @@ async def configure_webhook(service: str, body: ConfigureWebhookRequest, instanc
                             existing[key] = val
                             changed = True
                     for field in existing.get("fields", []):
-                        if field.get("name") == "url" and field.get("value") != body.webhook_url:
-                            field["value"] = body.webhook_url
+                        if field.get("name") == "url" and field.get("value") != instance_url:
+                            field["value"] = instance_url
                             changed = True
                     if changed:
                         await client.update_notification(inst.url, inst.api_key, existing)
@@ -311,7 +326,7 @@ async def configure_webhook(service: str, body: ConfigureWebhookRequest, instanc
                         entry.update({"success": False, "message": "Schéma du connecteur Webhook introuvable."})
                         results.append(entry)
                         continue
-                    payload = client.build_webhook_payload(schema, body.webhook_url, desired_flags)
+                    payload = client.build_webhook_payload(schema, instance_url, desired_flags)
                     await client.create_notification(inst.url, inst.api_key, payload)
                     entry.update({"success": True, "message": "Connecteur webhook créé."})
             except Exception as e:

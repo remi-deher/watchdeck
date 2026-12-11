@@ -23,14 +23,20 @@ export function serviceForm(id: number | string | null, done: (message: string) 
   let profiles: ServiceOption[] = [];
   let folders: string[] = [];
   let plexServers: ServiceOption[] = [];
+  let leaders: ServiceOption[] = [];
 
   async function loadOptions(values: Record<string, any>): Promise<void> {
     const query = id ? `?instance_id=${id}` : `?url=${encodeURIComponent(values.url)}&api_key=${encodeURIComponent(values.api_key || '')}`;
-    const [profileList, folderList, plexList] = await Promise.all([
+    const [profileList, folderList, plexList, instanceList] = await Promise.all([
       api<any[]>(`/api/${values.arr_type}/profiles${query}`).catch(() => []),
       api<any[]>(`/api/${values.arr_type}/folders${query}`).catch(() => []),
       api<any[]>('/api/plex-servers').catch(() => []),
+      api<any[]>('/api/arr-instances').catch(() => []),
     ]);
+    // Mandataires possibles : meme type, pas elle-meme, et qui ne suivent personne (un seul niveau).
+    leaders = (Array.isArray(instanceList) ? instanceList : [])
+      .filter((inst) => inst.arr_type === values.arr_type && String(inst.id) !== String(id ?? '') && inst.leader_id == null)
+      .map((inst) => ({ value: String(inst.id), label: `Suit ${inst.name}` }));
     profiles = profileList.map((p) => ({ value: String(p.id), label: String(p.name) }));
     folders = folderList.map((f) => String(f.path || f));
     // Le principal vaut null cote API : c'est la valeur par defaut (`''` ici).
@@ -47,6 +53,7 @@ export function serviceForm(id: number | string | null, done: (message: string) 
     initial: () => ({
       arr_type: 'radarr', name: '', url: '', api_key: '', minimum_availability: 'released', root_folder: '',
       quality_profile_id: '', plex_server_id: '', is_default: false, enabled: true, indexer_ids: null,
+      leader_id: '', follower_monitor: false,
     }),
     steps: [
       {
@@ -92,8 +99,27 @@ export function serviceForm(id: number | string | null, done: (message: string) 
             key: 'plex_server_id', type: 'select', label: 'Serveur Plex', help: 'Serveur dont les bibliothèques sont rafraîchies après un import.',
             when: () => plexServers.length > 1, options: () => plexServers,
           },
-          { key: 'is_default', type: 'toggle', label: 'Instance par défaut' },
-          { key: 'default_note', type: 'note', label: '', text: 'Utilisée pour ce type quand plusieurs instances existent et qu’aucune n’est choisie pour une demande.' },
+          {
+            key: 'leader_id', type: 'select', label: 'Recherches',
+            help: 'Plusieurs instances qui partagent un client de téléchargement : une seule cherche, les autres suivent.',
+            when: () => leaders.length > 0,
+            options: () => [{ value: '', label: 'Lance ses propres recherches' }, ...leaders],
+          },
+          {
+            key: 'leader_note', type: 'note', label: '', when: (values) => Boolean(values.leader_id),
+            text: 'Les demandes partent vers le mandataire, seul à lancer une recherche. Une fois le téléchargement importé par lui, Watchdeck ajoute le média ici sans recherche, et cette instance l’importe depuis le client de téléchargement. Le webhook Watchdeck du mandataire doit être à jour : Webhooks → « Configurer automatiquement ».',
+          },
+          {
+            key: 'follower_monitor', type: 'toggle', label: 'Surveiller quand même les épisodes',
+            when: (values) => values.arr_type === 'sonarr' && Boolean(values.leader_id),
+          },
+          {
+            key: 'follower_monitor_note', type: 'note', label: '', tone: 'warning',
+            when: (values) => values.arr_type === 'sonarr' && Boolean(values.leader_id) && Boolean(values.follower_monitor),
+            text: 'Coupez la synchronisation RSS des indexeurs de cette instance (Sonarr → Paramètres → Indexeurs). Sinon, elle récupère elle-même les nouveaux épisodes en même temps que le mandataire : deux téléchargements du même épisode, et des suivis qui se décalent entre les deux instances (épisode manquant d’un côté, déjà là de l’autre).',
+          },
+          { key: 'is_default', type: 'toggle', label: 'Instance par défaut', when: (values) => !values.leader_id },
+          { key: 'default_note', type: 'note', label: '', when: (values) => !values.leader_id, text: 'Utilisée pour ce type quand plusieurs instances existent et qu’aucune n’est choisie pour une demande.' },
         ],
       },
     ],
@@ -119,7 +145,9 @@ export function serviceForm(id: number | string | null, done: (message: string) 
           quality_profile_id: media && values.quality_profile_id ? Number(values.quality_profile_id) : null,
           plex_server_id: media && values.plex_server_id ? Number(values.plex_server_id) : null,
           enabled: values.enabled, indexer_ids: values.indexer_ids,
-          is_default: keyless(values.arr_type) ? false : Boolean(values.is_default),
+          is_default: keyless(values.arr_type) || values.leader_id ? false : Boolean(values.is_default),
+          leader_id: media && values.leader_id ? Number(values.leader_id) : null,
+          follower_monitor: values.arr_type === 'sonarr' && Boolean(values.leader_id) && Boolean(values.follower_monitor),
         }),
       });
       done(id ? 'Instance mise à jour.' : 'Instance ajoutée.');

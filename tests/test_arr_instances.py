@@ -115,3 +115,57 @@ async def test_test_arr_instance_connectivity(async_db):
             mock_check.assert_called_once_with("http://sonarr", "key")
     finally:
         _cleanup()
+
+
+def test_follower_instance_rules(async_db):
+    radarr = ArrInstance(name="Radarr local", arr_type="radarr", url="http://r1", api_key="k", is_default=True)
+    sonarr_leader = ArrInstance(name="Sonarr local", arr_type="sonarr", url="http://s1", api_key="k")
+    async_db.add_all([radarr, sonarr_leader])
+    async_db.commit()
+    r_id, s_id = radarr.id, sonarr_leader.id
+    client = _client_with_db(async_db)
+    body = {"name": "Radarr seedbox", "arr_type": "radarr", "url": "http://r2", "api_key": "k", "enabled": False}
+    try:
+        # Une suiveuse n'est jamais l'instance par defaut, et ne surveille rien en Radarr.
+        created = client.post(
+            "/api/arr-instances", json={**body, "leader_id": r_id, "is_default": True, "follower_monitor": True}
+        )
+        assert created.status_code == 200
+        data = created.json()
+        assert (data["leader_id"], data["is_default"], data["follower_monitor"]) == (r_id, False, False)
+        follower_id = data["id"]
+
+        # Mandataire d'un autre type, soi-meme, ou mandataire qui suit deja : refuses.
+        assert client.post("/api/arr-instances", json={**body, "leader_id": s_id}).status_code == 422
+        assert (
+            client.put(f"/api/arr-instances/{follower_id}", json={**body, "leader_id": follower_id}).status_code == 422
+        )
+        assert client.post("/api/arr-instances", json={**body, "leader_id": follower_id}).status_code == 422
+        # Un mandataire suivi ne peut pas devenir suiveur.
+        leader_body = {"name": "Radarr local", "arr_type": "radarr", "url": "http://r1", "api_key": ""}
+        assert (
+            client.put(f"/api/arr-instances/{r_id}", json={**leader_body, "leader_id": follower_id}).status_code == 422
+        )
+        assert client.put(f"/api/arr-instances/{r_id}", json={**leader_body, "arr_type": "sonarr"}).status_code == 422
+
+        # Suiveuse Sonarr : la surveillance des episodes reste un choix.
+        sonarr = client.post(
+            "/api/arr-instances",
+            json={
+                "name": "Sonarr seedbox",
+                "arr_type": "sonarr",
+                "url": "http://s2",
+                "api_key": "k",
+                "enabled": False,
+                "leader_id": s_id,
+                "follower_monitor": True,
+            },
+        )
+        assert sonarr.status_code == 200 and sonarr.json()["follower_monitor"] is True
+
+        # Supprimer le mandataire rend ses suiveuses independantes.
+        assert client.delete(f"/api/arr-instances/{r_id}").status_code == 200
+        async_db.expire_all()
+        assert async_db.query(ArrInstance).filter_by(id=follower_id).one().leader_id is None
+    finally:
+        _cleanup()

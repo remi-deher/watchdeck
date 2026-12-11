@@ -553,6 +553,10 @@ class MediaIssue(Base):
     tvdb_id: Mapped[Optional[str]] = mapped_column(default=None)
     imdb_id: Mapped[Optional[str]] = mapped_column(default=None)
     admin_note: Mapped[Optional[str]] = mapped_column(Text, default=None)
+    # Relais bloque (issue_type "relay") : l'instance suiveuse qui n'a pas recu le media.
+    arr_instance_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("arr_instances.id", ondelete="SET NULL"), default=None
+    )
 
 
 # pg_trgm is a trusted PostgreSQL extension. The migration installs it too;

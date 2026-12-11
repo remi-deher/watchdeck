@@ -607,7 +607,8 @@ def test_configure_webhook_fixes_existing_connector_missing_events():
     empêchait toute notification lors d'un import automatique classique (voir incident
     'Orange' — statut resté bloqué sur Transmise pendant 18 minutes). L'auto-config doit
     détecter ce connecteur existant et corriger les événements manquants en place."""
-    db = _make_db(requests=[_arr_instance("sonarr")])
+    instance = _arr_instance("sonarr")
+    db = _make_db(requests=[instance])
     existing = {
         "id": 6,
         "name": "RSS",
@@ -637,7 +638,8 @@ def test_configure_webhook_fixes_existing_connector_missing_events():
 
 
 def test_configure_webhook_already_correct_skips_update():
-    db = _make_db(requests=[_arr_instance("sonarr")])
+    instance = _arr_instance("sonarr")
+    db = _make_db(requests=[instance])
     existing = {
         "id": 6,
         "name": "RSS",
@@ -653,7 +655,7 @@ def test_configure_webhook_already_correct_skips_update():
         "onEpisodeFileDeleteForUpgrade": False,
         "onHealthIssue": False,
         "onApplicationUpdate": False,
-        "fields": [{"name": "url", "value": "https://app.local/webhook/sonarr?secret=new"}],
+        "fields": [{"name": "url", "value": f"https://app.local/webhook/sonarr?secret=new&instance_id={instance.id}"}],
     }
     with (
         _configure_db_patch(db),
@@ -675,7 +677,8 @@ def test_configure_webhook_radarr_ignores_unsupported_import_complete_field():
     son API renvoie systématiquement `onImportComplete: None` quoi qu'on écrive, ce qui
     faisait boucler l'auto-config sur "corrigé" à chaque clic (None != True en
     permanence) alors que le connecteur était déjà correctement configuré."""
-    db = _make_db(requests=[_arr_instance("radarr")])
+    instance = _arr_instance("radarr")
+    db = _make_db(requests=[instance])
     existing = {
         "id": 4,
         "name": "RSS",
@@ -691,7 +694,7 @@ def test_configure_webhook_radarr_ignores_unsupported_import_complete_field():
         "onMovieFileDeleteForUpgrade": False,
         "onHealthIssue": False,
         "onApplicationUpdate": False,
-        "fields": [{"name": "url", "value": "https://app.local/webhook/radarr?secret=new"}],
+        "fields": [{"name": "url", "value": f"https://app.local/webhook/radarr?secret=new&instance_id={instance.id}"}],
     }
     with (
         _configure_db_patch(db),
@@ -709,7 +712,8 @@ def test_configure_webhook_radarr_ignores_unsupported_import_complete_field():
 
 
 def test_configure_webhook_creates_new_connector_when_missing():
-    db = _make_db(requests=[_arr_instance("radarr")])
+    instance = _arr_instance("radarr")
+    db = _make_db(requests=[instance])
     schema = {"implementation": "Webhook", "fields": [{"name": "url", "value": ""}, {"name": "method", "value": 0}]}
     with (
         _configure_db_patch(db),
@@ -728,6 +732,7 @@ def test_configure_webhook_creates_new_connector_when_missing():
     created_payload = create_mock.call_args[0][2]
     assert created_payload["onDownload"] is True
     assert any(
-        f["name"] == "url" and f["value"] == "https://app.local/webhook/radarr?secret=new"
+        # Chaque instance recoit son identifiant : le webhook sait qui l'appelle (relais, Plex).
+        f["name"] == "url" and f["value"] == f"https://app.local/webhook/radarr?secret=new&instance_id={instance.id}"
         for f in created_payload["fields"]
     )

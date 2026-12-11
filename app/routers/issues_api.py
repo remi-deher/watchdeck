@@ -8,9 +8,16 @@ from sqlalchemy.future import select
 
 from ..database import get_db_async
 from ..dependencies import current_user, require_auth, require_moderator
-from ..models import LibraryItem, MediaIssue, MediaRequest
+from ..models import ArrInstance, LibraryItem, MediaIssue, MediaRequest
 from ..services import radarr, sonarr
-from ..services.handling_problem import REPORT_TYPES, IssueResponse, IssuesResponse, issue_media_refs, report_problem
+from ..services.handling_problem import (
+    RELAY_ISSUE,
+    REPORT_TYPES,
+    IssueResponse,
+    IssuesResponse,
+    issue_media_refs,
+    report_problem,
+)
 from ..services.media_ref import media_ref
 from ..utils import async_get_or_404, now_utc_naive, wrap_backdrop_proxy, wrap_image_proxy
 from .arr_shared import _resolve_arr_instance
@@ -46,6 +53,9 @@ def _serialize_issue(issue: MediaIssue, media_obj=None, *, retry_obj=None, fallb
         media["backdrop_url"] = wrap_backdrop_proxy(media["backdrop_url"])
     target = retry_obj or media_obj
     can_retry = bool(target and target.arr_id and target.arr_instance_id)
+    if issue.issue_type == RELAY_ISSUE:
+        # Relais bloque : on relance le relais vers la suiveuse, pas une recherche.
+        can_retry = bool(issue.arr_instance_id)
     return {
         # L'affiche vient du media rattache, pas du signalement : elle est resolue a
         # part (voir `issue_media_refs`) pour eviter une requete par ligne.
@@ -76,6 +86,8 @@ async def create_media_issue(
 ):
     if not body.library_id and not body.request_id:
         raise HTTPException(400, "library_id or request_id is required")
+    if body.issue_type.strip() == RELAY_ISSUE:
+        raise HTTPException(422, "Type de signalement réservé à Watchdeck")
     library_item = (
         (await db.execute(select(LibraryItem).filter(LibraryItem.id == body.library_id))).scalars().first()
         if body.library_id
@@ -165,9 +177,25 @@ async def update_media_issue(issue_id: int, body: MediaIssueUpdate, db: AsyncSes
     return _serialize_issue(issue, media[0], retry_obj=media[1], fallback_media=media[2])
 
 
+async def _retry_relay(db: AsyncSession, issue: MediaIssue) -> dict:
+    """Relance le relais vers la suiveuse ; reussi, le probleme se clot de lui-meme (arr_relay)."""
+    from ..services.arr_relay import relay_one
+
+    follower = await db.get(ArrInstance, issue.arr_instance_id) if issue.arr_instance_id else None
+    if follower is None or not follower.enabled:
+        raise HTTPException(status_code=400, detail="Instance suiveuse introuvable ou désactivée")
+    item = {"title": issue.title, "tmdb_id": issue.tmdb_id, "tvdb_id": issue.tvdb_id, "imdb_id": issue.imdb_id}
+    error = await relay_one(follower, item)
+    if error:
+        return {"success": False, "message": f"Relais vers {follower.name} impossible : {error}"}
+    return {"success": True, "message": f"Relayé vers {follower.name}"}
+
+
 @router.post("/media/issues/{issue_id}/retry", dependencies=[Depends(require_moderator)])
 async def retry_issue_media_search(issue_id: int, db: AsyncSession = Depends(get_db_async)):
     issue = await async_get_or_404(db, MediaIssue, issue_id, "Issue not found")
+    if issue.issue_type == RELAY_ISSUE:
+        return await _retry_relay(db, issue)
     arr_id = None
     arr_instance_id = None
 

@@ -80,8 +80,15 @@ async def add_series(
     root_folder: str,
     item: dict,
     tag_ids: list[int] | None = None,
+    *,
+    search: bool = True,
+    monitor_episodes: bool = True,
 ) -> tuple[int | None, bool, str | None]:
     """Ajoute une série à Sonarr, ou retourne son ID si elle existe déjà.
+
+    `search=False` : ajout d'une instance suiveuse (voir arr_relay). Avec
+    `monitor_episodes=False`, aucun épisode, présent ou à venir, n'est surveillé : la
+    suiveuse ne récupère rien par RSS et importe seulement ce que son mandataire télécharge.
 
     Returns:
         (sonarr_id, already_existed, titleSlug)
@@ -131,10 +138,14 @@ async def add_series(
         "qualityProfileId": quality_profile_id,
         "rootFolderPath": root_folder,
         "monitored": True,
-        "addOptions": {"searchForMissingEpisodes": True},
+        "addOptions": {"searchForMissingEpisodes": search},
         "seasons": seasons_payload,
         "tags": tag_ids or [],
     }
+
+    if not monitor_episodes:
+        payload["addOptions"]["monitor"] = "none"
+        payload["monitorNewItems"] = "none"
 
     try:
         client = ArrClient(url, api_key, timeout=30)

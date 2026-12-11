@@ -63,7 +63,7 @@ export function useHandlingProblems() {
     ]),
   });
   const retry = useMutation({
-    mutationFn: (issue: IssueResponse) => api<{ success: boolean }>(`/api/media/issues/${issue.id}/retry`, { method: 'POST' }),
+    mutationFn: (issue: IssueResponse) => api<{ success: boolean; message?: string }>(`/api/media/issues/${issue.id}/retry`, { method: 'POST' }),
     retry: 0,
   });
   async function perform(run: () => Promise<unknown>): Promise<boolean> {
@@ -80,6 +80,13 @@ export function useHandlingProblems() {
     if (key === 'retry') {
       await perform(async () => {
         const response = await retry.mutateAsync(issue);
+        // Relais vers une suiveuse : réussi, le problème se clôt côté serveur.
+        if (issue.issue_type === 'relay') {
+          if (!response.success) throw new Error(response.message || 'Le relais a échoué.');
+          toast.success('Relais relancé', response.message);
+          await queryClient.invalidateQueries({ queryKey: ['issues'] });
+          return;
+        }
         if (!response.success) throw new Error('La recherche n’a pas été acceptée par Sonarr/Radarr.');
         toast.success('Recherche relancée', 'Le signalement reste ouvert jusqu’à vérification du résultat.');
       });
