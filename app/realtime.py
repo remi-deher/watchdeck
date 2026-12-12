@@ -12,7 +12,6 @@ from .utils import now_utc
 
 logger = logging.getLogger(__name__)
 STREAM_KEY = "watchdeck:events:v1"
-CHANNEL = "watchdeck:events"
 EVENT_TYPES = {
     "storage.updated",
     "request.updated",
@@ -84,9 +83,8 @@ async def publish(
     if redis_url:
         try:
             redis = _publisher(redis_url)
+            # Le flux suffit : les lecteurs (voir _StreamHub) le lisent directement.
             event_id = await redis.xadd(STREAM_KEY, {"event": raw}, maxlen=1000, approximate=True)
-            event["id"] = event_id
-            await redis.publish(CHANNEL, json.dumps(event, ensure_ascii=True))
             return str(event_id)
         except Exception as exc:
             logger.warning("Redis event publish failed; using local subscribers: %s", exc)
@@ -119,32 +117,132 @@ async def publish_request_event(req: Any, action: str = "updated") -> str:
     return await publish("request.updated", payload, user_id=user_id)
 
 
+_HEARTBEAT_SECONDS = 15
+_SUBSCRIBER_QUEUE_SIZE = 1000
+
+
+def _decode(event_id: str, fields: dict) -> dict[str, Any] | None:
+    try:
+        event = json.loads(fields["event"])
+    except (KeyError, TypeError, json.JSONDecodeError):
+        return None
+    event["id"] = event_id
+    return event
+
+
+def _stream_id(value: str) -> tuple[int, int]:
+    millis, _, sequence = value.partition("-")
+    return int(millis), int(sequence or 0)
+
+
+class _StreamHub:
+    """Un seul lecteur Redis par processus, redistribué à chaque connexion SSE.
+
+    Avant, chaque onglet ouvert tenait sa propre connexion Redis en `XREAD` bloquant. Le
+    lecteur démarre avec le premier abonné et s'arrête avec le dernier.
+    """
+
+    def __init__(self, url: str) -> None:
+        self.url = url
+        self.queues: set[asyncio.Queue] = set()
+        self.task: asyncio.Task | None = None
+
+    def attach(self) -> asyncio.Queue:
+        queue: asyncio.Queue = asyncio.Queue(maxsize=_SUBSCRIBER_QUEUE_SIZE)
+        self.queues.add(queue)
+        if self.task is None or self.task.done():
+            self.task = asyncio.create_task(self._read())
+        return queue
+
+    def detach(self, queue: asyncio.Queue) -> None:
+        self.queues.discard(queue)
+        if not self.queues and self.task is not None:
+            self.task.cancel()
+            self.task = None
+
+    async def _read(self) -> None:
+        from redis.asyncio import Redis
+
+        redis = Redis.from_url(self.url, encoding="utf-8", decode_responses=True, socket_connect_timeout=2)
+        cursor = "$"
+        try:
+            while self.queues:
+                try:
+                    rows = await redis.xread({STREAM_KEY: cursor}, count=100, block=_HEARTBEAT_SECONDS * 1000)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("Lecture du flux temps reel impossible : %s", exc)
+                    await asyncio.sleep(1)
+                    continue
+                for _, messages in rows or []:
+                    for event_id, fields in messages:
+                        cursor = event_id
+                        event = _decode(event_id, fields)
+                        if event is None:
+                            continue
+                        for queue in tuple(self.queues):
+                            try:
+                                queue.put_nowait(event)
+                            except asyncio.QueueFull:
+                                logger.warning("Abonne temps reel trop lent : evenement %s ignore", event_id)
+        finally:
+            await redis.aclose()
+
+
+_hubs: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, _StreamHub]] = WeakKeyDictionary()
+
+
+def _hub(url: str) -> _StreamHub:
+    hubs = _hubs.setdefault(asyncio.get_running_loop(), {})
+    if url not in hubs:
+        hubs[url] = _StreamHub(url)
+    return hubs[url]
+
+
+async def _replay(url: str, after: str) -> AsyncIterator[dict[str, Any]]:
+    """Évènements du flux postérieurs à `after` (reprise après reconnexion)."""
+    redis = _publisher(url)
+    cursor = after
+    while True:
+        rows = await redis.xrange(STREAM_KEY, min=f"({cursor}", count=100)
+        if not rows:
+            return
+        for event_id, fields in rows:
+            cursor = event_id
+            event = _decode(event_id, fields)
+            if event is not None:
+                yield event
+        if len(rows) < 100:
+            return
+
+
 async def subscribe(last_event_id: str | None, user: dict[str, Any]) -> AsyncIterator[dict[str, Any] | None]:
     """Yield permitted events; ``None`` is a heartbeat."""
     redis_url = os.getenv("REDIS_URL")
     if redis_url:
-        from redis.asyncio import Redis
-
-        redis = Redis.from_url(redis_url, encoding="utf-8", decode_responses=True)
-        cursor = last_event_id if last_event_id and not last_event_id.startswith("local-") else "$"
+        hub = _hub(redis_url)
+        # Abonné avant la reprise : rien ne se perd entre les deux, les doublons sont écartés.
+        queue = hub.attach()
         try:
+            last_seen: tuple[int, int] | None = None
+            if last_event_id and last_event_id != "$" and not last_event_id.startswith("local-"):
+                async for event in _replay(redis_url, last_event_id):
+                    last_seen = _stream_id(event["id"])
+                    if _allowed(event, user):
+                        yield event
             while True:
-                rows = await redis.xread({STREAM_KEY: cursor}, count=100, block=15000)
-                if not rows:
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=_HEARTBEAT_SECONDS)
+                except asyncio.TimeoutError:
                     yield None
                     continue
-                for _, messages in rows:
-                    for event_id, fields in messages:
-                        cursor = event_id
-                        try:
-                            event = json.loads(fields["event"])
-                        except (KeyError, json.JSONDecodeError):
-                            continue
-                        event["id"] = event_id
-                        if _allowed(event, user):
-                            yield event
+                if last_seen is not None and _stream_id(event["id"]) <= last_seen:
+                    continue
+                if _allowed(event, user):
+                    yield event
         finally:
-            await redis.aclose()
+            hub.detach(queue)
     else:
         queue: asyncio.Queue = asyncio.Queue(maxsize=100)
         _subscribers.add(queue)

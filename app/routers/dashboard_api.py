@@ -30,6 +30,27 @@ _SECTION_FRESH_SECONDS = 15
 _SECTION_KEEP_SECONDS = 900
 _section_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
+# Le worker ne prépare le tableau de bord que si quelqu'un l'a ouvert récemment : sans
+# visiteur, recalculer onze sections toutes les 30 s ne servait personne. La première
+# visite après une pause affiche la dernière valeur connue puis la remplace en flux.
+_WATCHED_KEY = "watchdeck:dashboard:watched"
+_WATCHED_SECONDS = 300
+_watched_marked_at = 0.0
+
+
+async def _mark_watched() -> None:
+    """Signale une visite ; au plus une écriture Redis par minute et par processus."""
+    global _watched_marked_at
+    now = time.monotonic()
+    if now - _watched_marked_at < 60:
+        return
+    _watched_marked_at = now
+    await cache.set_json(_WATCHED_KEY, {"at": time.time()}, _WATCHED_SECONDS)
+
+
+async def dashboard_watched() -> bool:
+    return await cache.get_json(_WATCHED_KEY) is not None
+
 
 async def _section(name: str, call: Callable, *, refresh: bool = False) -> object:
     key = _SECTION_PREFIX + name
@@ -151,7 +172,9 @@ async def _stream_sections(sections: set[str] | None = None, *, refresh: bool = 
 
 
 async def prepare_dashboard() -> dict:
-    """Prépare les sections partagées dans Redis, indépendamment des visiteurs."""
+    """Prépare les sections partagées dans Redis tant que le tableau de bord est regardé."""
+    if not await dashboard_watched():
+        return {"status": "idle", "errors": []}
     return await _compute_snapshot(refresh=True)
 
 
@@ -166,6 +189,7 @@ async def dashboard_snapshot_stream(sections: str | None = Query(None), refresh:
     if sections:
         allowed = set(_snapshot_calls()) | {"next_poll"}
         requested = {value.strip() for value in sections.split(",") if value.strip()} & allowed
+    await _mark_watched()
     return StreamingResponse(
         _stream_sections(requested, refresh=refresh),
         media_type="text/event-stream",
@@ -187,4 +211,5 @@ async def dashboard_snapshot(
     if sections:
         allowed = set(_snapshot_calls()) | {"next_poll"}
         requested = {value.strip() for value in sections.split(",") if value.strip()} & allowed
+    await _mark_watched()
     return await _compute_snapshot(requested, refresh=refresh)

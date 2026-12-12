@@ -5,13 +5,18 @@ import logging
 import os
 import re
 import socket
+import time
 import uuid
+import weakref
+from contextlib import asynccontextmanager
+from http.cookiejar import CookieJar
 from typing import Optional
 from urllib.parse import urlparse
 
 import httpx
 
 from ..utils import safe_error_message
+from .http_pool import _RejectCookies
 
 logger = logging.getLogger(__name__)
 
@@ -118,14 +123,82 @@ async def qbittorrent_login(
         return None
 
 
+# Session qBittorrent réutilisée : chaque appel se reconnectait (POST /auth/login), soit
+# un aller-retour et une poignée TLS de plus vers la seedbox par torrent suivi et par
+# rafraîchissement, et un risque de bannissement après trop de connexions. Le cookie SID
+# est gardé en deçà du délai d'expiration par défaut de qBittorrent (1 h), et oublié dès
+# qu'une réponse 403 montre qu'il ne vaut plus (voir `_forget_on_forbidden`).
+_QB_SESSION_TTL_SECONDS = 600
+_qb_sessions: dict[tuple[str, str, str], tuple[str, float]] = {}
+_qb_clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = weakref.WeakKeyDictionary()
+
+
+def _qb_origin(url: str) -> str:
+    parts = urlparse(url)
+    return f"{parts.scheme}://{parts.netloc}".lower()
+
+
+def _qb_session_key(url: str, username: Optional[str], password: Optional[str]) -> tuple[str, str, str]:
+    secret = hashlib.sha256((password or "").encode("utf-8")).hexdigest()
+    return (url.rstrip("/").lower(), username or "", secret)
+
+
+def forget_qbittorrent_sessions(url: str | None = None) -> None:
+    """Oublie les sessions gardées (toutes, ou celles d'un serveur)."""
+    if url is None:
+        _qb_sessions.clear()
+        return
+    origin = _qb_origin(url)
+    for key in [key for key in _qb_sessions if _qb_origin(key[0]) == origin]:
+        _qb_sessions.pop(key, None)
+
+
+async def _forget_on_forbidden(response: httpx.Response) -> None:
+    if response.status_code == 403 and not response.request.url.path.endswith("/auth/login"):
+        forget_qbittorrent_sessions(str(response.request.url))
+
+
+@asynccontextmanager
+async def _qb_http():
+    """Client HTTP partagé pour qBittorrent (connexions gardées ouvertes entre les appels).
+
+    Les cookies ne sont jamais conservés par le client : chaque requête porte celui de sa
+    propre session, comme avant.
+    """
+    loop = asyncio.get_running_loop()
+    client = _qb_clients.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            cookies=CookieJar(policy=_RejectCookies()),
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=5, keepalive_expiry=60),
+            event_hooks={"response": [_forget_on_forbidden]},
+        )
+        _qb_clients[loop] = client
+    yield client
+
+
+async def close_qbittorrent_clients() -> None:
+    client = _qb_clients.pop(asyncio.get_running_loop(), None)
+    if client is not None:
+        await client.aclose()
+
+
 async def qbittorrent_auth_cookies(
     client: httpx.AsyncClient, url: str, username: Optional[str], password: Optional[str]
 ) -> dict[str, str] | None:
     """Crée une session, ou n'envoie aucun cookie si l'accès réseau est autorisé."""
     if not (username or "").strip() and not (password or "").strip():
         return {}
+    key = _qb_session_key(url, username, password)
+    cached = _qb_sessions.get(key)
+    if cached is not None and time.monotonic() - cached[1] < _QB_SESSION_TTL_SECONDS:
+        return {"SID": cached[0]}
     sid = await qbittorrent_login(client, url, username, password)
-    return {"SID": sid} if sid else None
+    if sid:
+        _qb_sessions[key] = (sid, time.monotonic())
+        return {"SID": sid}
+    _qb_sessions.pop(key, None)
+    return None
 
 
 async def check_qbittorrent(url: str, username: Optional[str], password: Optional[str]) -> tuple[bool, str]:
@@ -155,7 +228,7 @@ async def add_qbittorrent_torrent(
     tags: Optional[str] = None,
 ) -> tuple[bool, str, str | None]:
     """Ajoute un torrent à qBittorrent et retourne (success, message, hash)."""
-    async with httpx.AsyncClient() as client:
+    async with _qb_http() as client:
         cookies = await qbittorrent_auth_cookies(client, url, username, password)
         if cookies is None:
             return False, "Échec de connexion/authentification", None
@@ -197,11 +270,56 @@ async def add_qbittorrent_torrent(
             return False, f"Erreur d'ajout qBittorrent: {str(e)}", None
 
 
+def _qbittorrent_status(t: dict) -> dict:
+    """Avancement d'un torrent, à partir d'une entrée de /api/v2/torrents/info."""
+    state = t.get("state", "").lower()
+    if "error" in state or "missing" in state:
+        status = "error"
+    else:
+        status = _QB_STATE_MAP.get(state, "unknown")
+    return {
+        "name": t.get("name", ""),
+        "content_path": t.get("content_path")
+        or (os.path.join(t.get("save_path"), t.get("name", "")) if t.get("save_path") else None),
+        "progress": t.get("progress", 0.0) * 100.0,
+        "status": status,
+        "ratio": t.get("ratio", 0.0),
+        "seeding_time": t.get("seeding_time", 0),
+        "download_speed": t.get("dlspeed", 0),
+        "upload_speed": t.get("upspeed", 0),
+        "eta": t.get("eta", 0),
+    }
+
+
+async def get_qbittorrent_statuses(
+    url: str, username: Optional[str], password: Optional[str], torrent_hashes: list[str]
+) -> dict[str, dict] | None:
+    """Avancement de plusieurs torrents en une seule requête, indexé par hash (minuscule).
+
+    None si qBittorrent est injoignable ; un torrent absent n'a pas d'entrée.
+    """
+    hashes = sorted({h.lower() for h in torrent_hashes if h})
+    if not hashes:
+        return {}
+    async with _qb_http() as client:
+        cookies = await qbittorrent_auth_cookies(client, url, username, password)
+        if cookies is None:
+            return None
+        info_url = f"{url.rstrip('/')}/api/v2/torrents/info"
+        try:
+            r = await client.get(info_url, params={"hashes": "|".join(hashes)}, cookies=cookies, timeout=15)
+            r.raise_for_status()
+            return {str(t.get("hash", "")).lower(): _qbittorrent_status(t) for t in r.json() or []}
+        except Exception as e:
+            logger.error(f"Error getting qBittorrent statuses: {e}")
+            return None
+
+
 async def get_qbittorrent_status(
     url: str, username: Optional[str], password: Optional[str], torrent_hash: str
 ) -> dict | None:
     """Récupère l'avancement d'un torrent spécifique dans qBittorrent."""
-    async with httpx.AsyncClient() as client:
+    async with _qb_http() as client:
         cookies = await qbittorrent_auth_cookies(client, url, username, password)
         if cookies is None:
             return None
@@ -212,25 +330,7 @@ async def get_qbittorrent_status(
             torrents = r.json()
             if not torrents:
                 return None
-            t = torrents[0]
-            state = t.get("state", "").lower()
-            if "error" in state or "missing" in state:
-                status = "error"
-            else:
-                status = _QB_STATE_MAP.get(state, "unknown")
-
-            return {
-                "name": t.get("name", ""),
-                "content_path": t.get("content_path")
-                or (os.path.join(t.get("save_path"), t.get("name", "")) if t.get("save_path") else None),
-                "progress": t.get("progress", 0.0) * 100.0,
-                "status": status,
-                "ratio": t.get("ratio", 0.0),
-                "seeding_time": t.get("seeding_time", 0),
-                "download_speed": t.get("dlspeed", 0),
-                "upload_speed": t.get("upspeed", 0),
-                "eta": t.get("eta", 0),
-            }
+            return _qbittorrent_status(torrents[0])
         except Exception as e:
             logger.error(f"Error getting qBittorrent status: {e}")
             return None
@@ -240,7 +340,7 @@ async def delete_qbittorrent_torrent(
     url: str, username: Optional[str], password: Optional[str], torrent_hash: str, delete_files: bool
 ) -> bool:  # noqa: FBT001
     """Supprime un torrent dans qBittorrent."""
-    async with httpx.AsyncClient() as client:
+    async with _qb_http() as client:
         cookies = await qbittorrent_auth_cookies(client, url, username, password)
         if cookies is None:
             return False
@@ -260,7 +360,7 @@ async def delete_qbittorrent_torrent(
 
 async def list_qbittorrent_torrents(url: str, username: Optional[str], password: Optional[str]) -> list[dict]:
     """Retourne la file qBittorrent complète pour le centre de contrôle."""
-    async with httpx.AsyncClient() as client:
+    async with _qb_http() as client:
         cookies = await qbittorrent_auth_cookies(client, url, username, password)
         if cookies is None:
             raise RuntimeError("Connexion qBittorrent impossible")
@@ -276,7 +376,7 @@ async def list_qbittorrent_torrents(url: str, username: Optional[str], password:
 
 async def get_qbittorrent_metadata(url: str, username: Optional[str], password: Optional[str]) -> dict:
     """Retourne les catégories et tags déclarés dans qBittorrent."""
-    async with httpx.AsyncClient() as client:
+    async with _qb_http() as client:
         cookies = await qbittorrent_auth_cookies(client, url, username, password)
         if cookies is None:
             raise RuntimeError("Connexion qBittorrent impossible")
@@ -308,7 +408,7 @@ async def mutate_qbittorrent_metadata(
     new_name: Optional[str] = None,
 ) -> None:
     """Crée, renomme ou supprime une catégorie/un tag qBittorrent."""
-    async with httpx.AsyncClient() as client:
+    async with _qb_http() as client:
         cookies = await qbittorrent_auth_cookies(client, url, username, password)
         if cookies is None:
             raise RuntimeError("Connexion qBittorrent impossible")
@@ -393,7 +493,7 @@ async def control_qbittorrent_torrent(
     endpoint = endpoints.get(action)
     if not endpoint:
         return False
-    async with httpx.AsyncClient() as client:
+    async with _qb_http() as client:
         cookies = await qbittorrent_auth_cookies(client, url, username, password)
         if cookies is None:
             return False
@@ -856,7 +956,7 @@ async def add_torrent_file_to_client(
             return None
 
     if client_type == "qbittorrent":
-        async with httpx.AsyncClient() as client_http:
+        async with _qb_http() as client_http:
             cookies = await qbittorrent_auth_cookies(client_http, url, username, password)
             if cookies is None:
                 return False, "Échec de connexion qBittorrent", None
@@ -910,6 +1010,27 @@ async def add_torrent_file_to_client(
     return False, f"Type de client inconnu : {client_type}", None
 
 
+async def get_torrent_statuses(
+    client_type: str, url: str, username: Optional[str], password: Optional[str], torrent_hashes: list[str]
+) -> dict[str, dict]:
+    """Avancement de plusieurs torrents d'un même client, indexé par hash (minuscule).
+
+    qBittorrent répond en une requête ; les autres clients sont interrogés torrent par
+    torrent, comme avant. Un torrent illisible n'a pas d'entrée.
+    """
+    if client_type == "qbittorrent":
+        found = await get_qbittorrent_statuses(url, username, password, torrent_hashes)
+        if found is not None:
+            return found
+        return {}
+    statuses: dict[str, dict] = {}
+    for torrent_hash in dict.fromkeys(h for h in torrent_hashes if h):
+        status = await get_torrent_status(client_type, url, username, password, torrent_hash)
+        if status:
+            statuses[torrent_hash.lower()] = status
+    return statuses
+
+
 async def get_torrent_status(
     client_type: str, url: str, username: Optional[str], password: Optional[str], torrent_hash: str
 ) -> dict | None:
@@ -949,7 +1070,7 @@ async def delete_torrent(
 async def get_qbittorrent_files(
     url: str, username: Optional[str], password: Optional[str], torrent_hash: str
 ) -> list[dict]:
-    async with httpx.AsyncClient() as client:
+    async with _qb_http() as client:
         cookies = await qbittorrent_auth_cookies(client, url, username, password)
         if cookies is None:
             return []
@@ -977,7 +1098,7 @@ async def get_qbittorrent_files(
 async def set_qbittorrent_file_priority(
     url: str, username: Optional[str], password: Optional[str], torrent_hash: str, file_ids: list[int], priority: int
 ) -> bool:
-    async with httpx.AsyncClient() as client:
+    async with _qb_http() as client:
         cookies = await qbittorrent_auth_cookies(client, url, username, password)
         if cookies is None:
             return False
@@ -999,7 +1120,7 @@ async def set_qbittorrent_file_priority(
 async def get_qbittorrent_trackers(
     url: str, username: Optional[str], password: Optional[str], torrent_hash: str
 ) -> list[dict]:
-    async with httpx.AsyncClient() as client:
+    async with _qb_http() as client:
         cookies = await qbittorrent_auth_cookies(client, url, username, password)
         if cookies is None:
             return []
@@ -1030,7 +1151,7 @@ async def get_qbittorrent_trackers(
 async def get_qbittorrent_peers(
     url: str, username: Optional[str], password: Optional[str], torrent_hash: str
 ) -> list[dict]:
-    async with httpx.AsyncClient() as client:
+    async with _qb_http() as client:
         cookies = await qbittorrent_auth_cookies(client, url, username, password)
         if cookies is None:
             return []
@@ -1060,7 +1181,7 @@ async def get_qbittorrent_peers(
 
 
 async def get_qbittorrent_global_stats(url: str, username: Optional[str], password: Optional[str]) -> dict:
-    async with httpx.AsyncClient() as client:
+    async with _qb_http() as client:
         cookies = await qbittorrent_auth_cookies(client, url, username, password)
         if cookies is None:
             return {"connected": False, "download_speed": 0, "upload_speed": 0, "alt_speed_enabled": False}
@@ -1094,7 +1215,7 @@ async def get_qbittorrent_global_stats(url: str, username: Optional[str], passwo
 async def toggle_qbittorrent_alt_speed(
     url: str, username: Optional[str], password: Optional[str], enabled: Optional[bool] = None
 ) -> bool:
-    async with httpx.AsyncClient() as client:
+    async with _qb_http() as client:
         cookies = await qbittorrent_auth_cookies(client, url, username, password)
         if cookies is None:
             return False

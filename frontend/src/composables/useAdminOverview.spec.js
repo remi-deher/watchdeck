@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, ref } from 'vue';
 import { useAdminOverview } from './useAdminOverview';
+import { useRealtime } from '@/events';
 
 const api = vi.fn();
 vi.mock('@/api', () => ({ api: (...args) => api(...args) }));
@@ -42,6 +43,13 @@ describe('useAdminOverview', () => {
     expect(api).toHaveBeenCalledWith('/api/admin/overview');
     expect(probe.state.overview.value).toEqual({ requests: { pending_approval: 3, failed: 0 } });
     expect(probe.state.loading.value).toBe(false);
+  });
+
+  it('ne se relit pas au rythme des tâches ni des téléchargements', () => {
+    vi.mocked(useRealtime).mockClear();
+    mountWith();
+    const [types] = vi.mocked(useRealtime).mock.calls[0];
+    expect(types).toEqual(['request.updated', 'notification.updated', 'health.updated']);
   });
 
   it('ne charge rien pour qui n’est pas administrateur', async () => {

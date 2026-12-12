@@ -47,6 +47,11 @@ def postgres_engine_kwargs() -> dict[str, object]:
 async_engine = create_async_engine(ASYNC_DATABASE_URL, **postgres_engine_kwargs())
 AsyncSessionLocal = async_sessionmaker(async_engine, expire_on_commit=False, class_=AsyncSession)
 
+# Les tâches de fond ne publient leur évènement temps réel que si elles ont écrit en base.
+from .write_tracker import install as _install_write_tracker  # noqa: E402
+
+_install_write_tracker(async_engine)
+
 Base = declarative_base()
 
 

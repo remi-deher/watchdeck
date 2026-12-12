@@ -16,6 +16,7 @@ from ..dependencies import require_admin
 from ..job_queue import mark_external_availability_event
 from ..models import ArrInstance, MediaRequest, PlexUser, RequestStatus, Settings, VfEpisodeStatus
 from ..services import radarr, sonarr
+from ..services.arr_orphans import mark_orphans_stale
 from ..services.audio_analyzer import languages_list_has_french
 from ..services.availability_service import note_arr_processed, should_confirm_available
 from ..services.diagnostics import record_event, update_request_context
@@ -609,6 +610,11 @@ async def _resolve_arr_connection(
     return None
 
 
+# Évènements qui changent la liste des médias suivis hors demande (voir arr_orphans).
+_SONARR_CATALOG_EVENTS = frozenset({"SeriesAdd", "SeriesDelete", "Download", "Import", "EpisodeFileDelete"})
+_RADARR_CATALOG_EVENTS = frozenset({"MovieAdded", "MovieDelete", "Download", "Import", "MovieFileDelete"})
+
+
 @router.post("/sonarr")
 async def sonarr_webhook(request: Request):
     """Receives Sonarr OnImport/OnDownload/Test webhook events."""
@@ -620,6 +626,8 @@ async def sonarr_webhook(request: Request):
         data = await request.json()
         event = data.get("eventType", "")
         logger.info(f"Sonarr webhook: {event}")
+        if event in _SONARR_CATALOG_EVENTS:
+            await mark_orphans_stale("sonarr")
 
         if event == "Test":
             _last_webhook_test["sonarr"] = datetime.now(timezone.utc)
@@ -722,6 +730,8 @@ async def radarr_webhook(request: Request):
         data = await request.json()
         event = data.get("eventType", "")
         logger.info(f"Radarr webhook: {event}")
+        if event in _RADARR_CATALOG_EVENTS:
+            await mark_orphans_stale("radarr")
 
         if event == "Test":
             _last_webhook_test["radarr"] = datetime.now(timezone.utc)

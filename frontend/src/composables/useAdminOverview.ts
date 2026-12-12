@@ -14,8 +14,7 @@ import type { AdminOverview } from '@/adminAttention';
  *
  * Fraîcheur : le serveur n'émet pas d'événement pour les conflits, les signalements ni les
  * comptes. Ces chiffres suivent donc le délai de péremption et le retour sur l'onglet ; les
- * événements qui existent (demandes, notifications, santé, tâches, téléchargements)
- * déclenchent en plus une relecture.
+ * événements qui existent (demandes, notifications, santé) déclenchent en plus une relecture.
  */
 export function useAdminOverview(enabled: MaybeRefOrGetter<boolean>): {
   overview: ComputedRef<AdminOverview | null>;
@@ -36,9 +35,11 @@ export function useAdminOverview(enabled: MaybeRefOrGetter<boolean>): {
     await queryClient.invalidateQueries({ queryKey: queryKeys.admin.overview });
   };
 
-  // Une rafale d'événements (une synchro de demandes) ne doit relire qu'une fois.
+  // Une rafale d'événements (une synchro de demandes) ne doit relire qu'une fois. Ni les
+  // passages de tâches ni la progression des téléchargements ne changent ces chiffres :
+  // les écouter relisait l'aperçu plusieurs fois par minute, sur toutes les pages.
   useRealtime(
-    ['request.updated', 'notification.updated', 'health.updated', 'job.updated', 'download.updated'],
+    ['request.updated', 'notification.updated', 'health.updated'],
     () => { if (active.value) void refresh(); },
     { debounceMs: 1500 },
   );

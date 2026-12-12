@@ -40,6 +40,22 @@ _FORCE_REFRESH_COOLDOWN_SECONDS = 30.0
 
 _ENDPOINTS = {"sonarr": "/api/v3/series", "radarr": "/api/v3/movie"}
 
+# Champs d'affichage que personne ne lit dans le catalogue (fiches et recherches passent par
+# leurs propres appels) : les retirer allège la copie gardée en mémoire dans l'API et dans
+# le worker, le résumé et les titres alternatifs étant de loin les plus lourds.
+_UNUSED_FIELDS = ("overview", "alternateTitles", "ratings", "genres", "keywords")
+
+
+def _slim(data):
+    if not isinstance(data, list):
+        return data
+    for entry in data:
+        if isinstance(entry, dict):
+            for field in _UNUSED_FIELDS:
+                entry.pop(field, None)
+    return data
+
+
 # {(arr_type, url): (catalogue, instant_de_mise_en_cache)}
 _cache: dict[tuple[str, str], tuple[list[dict], float]] = {}
 _retry_after: dict[tuple[str, str], float] = {}
@@ -89,7 +105,7 @@ async def get_catalog(arr_type: str, url: str, api_key: str, *, force_refresh: b
             client = ArrClient(key[1], api_key, timeout=60)
             resp = await client.get(endpoint)
             resp.raise_for_status()
-            data = resp.json()
+            data = _slim(resp.json())
         except Exception as exc:
             _retry_after[key] = time.monotonic() + 10
             logger.warning("Catalogue %s indisponible (%s) : %s", arr_type, key[1], exc)

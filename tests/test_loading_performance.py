@@ -34,11 +34,21 @@ async def test_partial_stream_reuses_prepared_sections(dashboard, monkeypatch):
     counts = AsyncMock(return_value={"total": 3})
     notifications = AsyncMock(return_value={"items": []})
     monkeypatch.setattr(dashboard_api, "_snapshot_calls", lambda: {"counts": counts, "notifications": notifications})
+    monkeypatch.setattr(dashboard_api, "_watched_marked_at", 0.0)
+    await dashboard_api._mark_watched()
     await dashboard_api.prepare_dashboard()
     frames = [payload(frame) async for frame in dashboard_api._stream_sections({"counts"})]
     assert frames == [{"counts": {"total": 3}}]
     counts.assert_awaited_once()
     notifications.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_worker_skips_dashboard_preparation_without_a_recent_visit(dashboard, monkeypatch):
+    counts = AsyncMock(return_value={"total": 3})
+    monkeypatch.setattr(dashboard_api, "_snapshot_calls", lambda: {"counts": counts})
+    assert await dashboard_api.prepare_dashboard() == {"status": "idle", "errors": []}
+    counts.assert_not_awaited()
 
 
 @pytest.mark.asyncio

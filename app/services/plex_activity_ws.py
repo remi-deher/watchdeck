@@ -39,6 +39,19 @@ _HEALTHY_CONNECTION_SECONDS = 30  # au-delà, la connexion est jugée stable : r
 _FAILURES_BEFORE_ALERT = 3  # tolère quelques coupures réseau avant d'alerter en base
 
 
+# Serveurs dont le websocket écoute en ce moment (None = serveur principal), et serveurs
+# supplémentaires qui devraient en avoir un. Tant que tous écoutent, une lecture qui démarre
+# est signalée en direct : la collecte périodique peut alors ralentir au repos
+# (voir jobs.job_playback_activity).
+_listening: set[int | None] = set()
+_wanted_secondary: set[int] = set()
+
+
+def covers_all_servers() -> bool:
+    """Vrai si chaque serveur Plex suivi a son websocket connecté dans ce processus."""
+    return None in _listening and _wanted_secondary <= _listening
+
+
 def _websocket_url(plex_url: str, plex_token: str) -> str:
     parts = urlsplit(plex_url.rstrip("/"))
     scheme = "wss" if parts.scheme == "https" else "ws"
@@ -122,8 +135,12 @@ async def _listen_once(settings: Settings, on_connected, conn=None) -> None:
     async with websockets.connect(url, ssl=ssl_context, open_timeout=15, ping_interval=20, ping_timeout=20) as ws:
         logger.info("Websocket Plex connecté (%s)", base_url)
         await on_connected()
-        async for message in ws:
-            await _handle_message(message, server_id=server_id)
+        _listening.add(server_id)
+        try:
+            async for message in ws:
+                await _handle_message(message, server_id=server_id)
+        finally:
+            _listening.discard(server_id)
     elapsed = asyncio.get_running_loop().time() - connected_at
     if elapsed < _HEALTHY_CONNECTION_SECONDS:
         raise ConnectionError("Connexion websocket Plex trop courte, probable rejet/instabilité")
@@ -203,6 +220,8 @@ async def _supervise_secondary_listeners() -> None:
             except Exception as exc:
                 logger.warning("Liste des serveurs Plex illisible : %s", exc)
                 wanted = set(tasks)
+            _wanted_secondary.clear()
+            _wanted_secondary.update(wanted)
             for server_id in list(tasks):
                 if server_id not in wanted or tasks[server_id].done():
                     tasks.pop(server_id).cancel()

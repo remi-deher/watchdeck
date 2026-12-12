@@ -34,13 +34,26 @@ from .media_matching import find_library_item_by_ids as _find_library_item_by_id
 # supprime visible jusqu'au prochain cycle.
 _ORPHAN_SHOWS_CACHE_KEY = "watchdeck:orphans:shows"
 _ORPHAN_MOVIES_CACHE_KEY = "watchdeck:orphans:movies"
-_ORPHAN_SOFT_TTL = 60
-_ORPHAN_HARD_TTL = 900
+#
+# Chaque recalcul retélécharge le catalogue complet de chaque instance (plusieurs Mo, voir
+# arr_catalog.py) : à 60 s, le cron des compteurs du tableau de bord (toutes les 2 min)
+# le relançait à chaque passage. Dix minutes suffisent, car les webhooks *arr marquent la
+# liste comme périmée dès qu'un média est ajouté, importé ou supprimé
+# (`mark_orphans_stale`, voir routers/webhook.py).
+_ORPHAN_SOFT_TTL = 600
+_ORPHAN_HARD_TTL = 1800
 
 
 async def _invalidate_orphans_cache() -> None:
     await cache.delete(_ORPHAN_SHOWS_CACHE_KEY)
     await cache.delete(_ORPHAN_MOVIES_CACHE_KEY)
+
+
+async def mark_orphans_stale(arr_type: str) -> None:
+    """Fait recalculer la liste au prochain accès, sans la retirer : la page continue
+    d'afficher la dernière valeur pendant le recalcul en arrière-plan."""
+    key = _ORPHAN_SHOWS_CACHE_KEY if arr_type == "sonarr" else _ORPHAN_MOVIES_CACHE_KEY
+    await cache.mark_stale(key, _ORPHAN_HARD_TTL)
 
 
 def is_show_genuinely_incomplete(file_count: int, aired_count: int, total_count: int) -> bool:
