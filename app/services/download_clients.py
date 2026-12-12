@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import hmac
 import ipaddress
 import logging
 import os
@@ -129,7 +130,10 @@ async def qbittorrent_login(
 # est gardé en deçà du délai d'expiration par défaut de qBittorrent (1 h), et oublié dès
 # qu'une réponse 403 montre qu'il ne vaut plus (voir `_forget_on_forbidden`).
 _QB_SESSION_TTL_SECONDS = 600
-_qb_sessions: dict[tuple[str, str, str], tuple[str, float]] = {}
+# {(url, utilisateur): (mot de passe utilisé, SID, instant)} : le mot de passe, déjà en
+# mémoire chez l'appelant, sert seulement à ne pas réutiliser une session après son
+# changement ; il n'est ni haché ni écrit nulle part.
+_qb_sessions: dict[tuple[str, str], tuple[str, str, float]] = {}
 _qb_clients: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient]" = weakref.WeakKeyDictionary()
 
 
@@ -138,9 +142,8 @@ def _qb_origin(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}".lower()
 
 
-def _qb_session_key(url: str, username: Optional[str], password: Optional[str]) -> tuple[str, str, str]:
-    secret = hashlib.sha256((password or "").encode("utf-8")).hexdigest()
-    return (url.rstrip("/").lower(), username or "", secret)
+def _qb_session_key(url: str, username: Optional[str]) -> tuple[str, str]:
+    return (url.rstrip("/").lower(), username or "")
 
 
 def forget_qbittorrent_sessions(url: str | None = None) -> None:
@@ -189,13 +192,17 @@ async def qbittorrent_auth_cookies(
     """Crée une session, ou n'envoie aucun cookie si l'accès réseau est autorisé."""
     if not (username or "").strip() and not (password or "").strip():
         return {}
-    key = _qb_session_key(url, username, password)
+    key = _qb_session_key(url, username)
     cached = _qb_sessions.get(key)
-    if cached is not None and time.monotonic() - cached[1] < _QB_SESSION_TTL_SECONDS:
-        return {"SID": cached[0]}
+    if (
+        cached is not None
+        and hmac.compare_digest(cached[0].encode(), (password or "").encode())
+        and time.monotonic() - cached[2] < _QB_SESSION_TTL_SECONDS
+    ):
+        return {"SID": cached[1]}
     sid = await qbittorrent_login(client, url, username, password)
     if sid:
-        _qb_sessions[key] = (sid, time.monotonic())
+        _qb_sessions[key] = (password or "", sid, time.monotonic())
         return {"SID": sid}
     _qb_sessions.pop(key, None)
     return None
