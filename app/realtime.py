@@ -244,15 +244,15 @@ async def subscribe(last_event_id: str | None, user: dict[str, Any]) -> AsyncIte
         finally:
             hub.detach(queue)
     else:
-        queue: asyncio.Queue = asyncio.Queue(maxsize=100)
-        _subscribers.add(queue)
+        local: asyncio.Queue = asyncio.Queue(maxsize=100)
+        _subscribers.add(local)
         try:
             while True:
                 try:
-                    event = await asyncio.wait_for(queue.get(), timeout=15)
+                    event = await asyncio.wait_for(local.get(), timeout=15)
                     if _allowed(event, user):
                         yield event
                 except asyncio.TimeoutError:
                     yield None
         finally:
-            _subscribers.discard(queue)
+            _subscribers.discard(local)
