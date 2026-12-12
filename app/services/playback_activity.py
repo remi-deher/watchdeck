@@ -1811,6 +1811,29 @@ async def _collect_plex_activity_unlocked() -> dict:
     return {"status": "complete", "active": len(snapshots)}
 
 
+#: Posé tant qu'une lecture est en cours : la collecte périodique reste alors à 10 s
+#: (débit, transcodage...). Sans lecture, et websocket connecté, elle passe à 60 s.
+PLAYBACK_BUSY_KEY = "watchdeck:playback:busy"
+_PLAYBACK_BUSY_TTL = 90
+#: Clé de cadence du job (voir jobs._due) : l'effacer remet le prochain passage à l'heure.
+_PLAYBACK_DUE_KEY = "watchdeck:jobs:last-scheduled:playback-activity"
+
+
+async def _note_playback_busy(active: int) -> None:
+    if active <= 0:
+        return
+    was_busy = await cache.get_json(PLAYBACK_BUSY_KEY) is not None
+    await cache.set_json(PLAYBACK_BUSY_KEY, {"active": active}, _PLAYBACK_BUSY_TTL)
+    if not was_busy:
+        # Lecture signalée par le websocket pendant le rythme de repos : la collecte
+        # suivante n'attend pas la fin de l'intervalle de 60 s.
+        await cache.delete(_PLAYBACK_DUE_KEY)
+
+
+async def playback_busy() -> bool:
+    return await cache.get_json(PLAYBACK_BUSY_KEY) is not None
+
+
 async def collect_plex_activity() -> dict:
     """Collecte sérialisée entre le worker ARQ et le rafraîchissement HTTP manuel."""
     async with _plex_collection_lock:
@@ -1821,6 +1844,7 @@ async def collect_plex_activity() -> dict:
             result = await _collect_plex_activity_unlocked()
         finally:
             await release_distributed_lock(_PLEX_COLLECTION_LOCK_KEY, token)
+    await _note_playback_busy(int(result.get("active", 0) or 0))
     if result.get("active", 0):
         from .playback_preload import schedule_playback_images
 

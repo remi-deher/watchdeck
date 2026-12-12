@@ -7,6 +7,7 @@ import logging
 import os
 import time
 import uuid
+import weakref
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Any
@@ -21,6 +22,7 @@ from .models import JobRunLog, PendingNotification, Settings
 from .realtime import publish
 from .services.work_ref import task_work
 from .utils import local_hour, local_minute, now_utc, now_utc_naive
+from .write_tracker import track_writes
 
 # Le worker ARQ est un process séparé (commande `arq app.jobs.WorkerSettings`) qui
 # n'importe jamais app.main — sans ce basicConfig, aucun logger.info/warning/error de
@@ -42,22 +44,69 @@ def redis_settings() -> RedisSettings:
     return RedisSettings.from_dsn(os.getenv("REDIS_URL", "redis://localhost:6379/0"))
 
 
-async def _state(redis, name: str, **changes: Any) -> dict[str, Any]:
+async def _state(redis, name: str, *, quiet: bool = False, **changes: Any) -> dict[str, Any]:
+    """Enregistre l'état d'une tâche et l'annonce aux écrans d'administration.
+
+    `quiet` : tâche de télémétrie rapide (lecture Plex toutes les 10 s, files *arr chaque
+    minute...). Son « en cours » / « terminé » ne s'annonce plus à chaque passage, ce qui
+    faisait relire l'aperçu de l'administration plusieurs fois par minute sur toutes les
+    pages ; un échec, et le retour à la normale qui le suit, s'annoncent toujours.
+    """
     key = f"watchdeck:jobs:state:{name}"
     current_raw = await redis.get(key)
     current = json.loads(current_raw) if current_raw else {"name": name}
+    previous_outcome = current.get("last_outcome")
     current.update(changes)
+    status = current.get("status")
+    if status in ("complete", "failed"):
+        current["last_outcome"] = status
     current["work"] = task_work(name, current)
     await redis.set(key, json.dumps(current, ensure_ascii=True), ex=STATE_TTL)
-    await publish("job.updated", current, admin_only=True)
+    if not quiet or status == "failed" or (status == "complete" and previous_outcome == "failed"):
+        await publish("job.updated", current, admin_only=True)
     return current
+
+
+#: Évènements qui disent « quelque chose a changé » : publiés seulement si le passage a
+#: écrit en base (ou le déclare). `download.updated` et `health.updated` restent des
+#: battements (progression des téléchargements, état des services) et partent toujours.
+CHANGE_EVENTS = frozenset(
+    {"request.updated", "vf_upgrade.updated", "library.analytics.updated", "notification.updated"}
+)
+
+#: En dessous de cet intervalle, une tâche est de la télémétrie : voir `_state(quiet=...)`.
+QUIET_BELOW_SECONDS = 300
+
+
+def _is_quiet(interval_seconds: int | None, force: bool) -> bool:
+    return bool(interval_seconds) and interval_seconds < QUIET_BELOW_SECONDS and not force
+
+
+def _should_announce(event_type: str, result: Any, writes: int, force: bool) -> bool:
+    """Un passage manuel s'annonce toujours ; un passage planifié, seulement s'il a changé
+    quelque chose que l'interface affiche."""
+    if force or event_type not in CHANGE_EVENTS:
+        return True
+    return writes > 0 or (isinstance(result, dict) and bool(result.get("changed")))
+
+
+def _due_window(interval_seconds: int) -> int:
+    """Durée de la clé de cadence, un peu plus courte que l'intervalle.
+
+    ARQ démarre un cron jusqu'à une demi-seconde après son heure (attente de la file) :
+    avec une clé qui durait exactement l'intervalle, le passage suivant la trouvait encore
+    là une fois sur deux, et une tâche réglée sur 60 s tournait en pratique toutes les
+    une à deux minutes.
+    """
+    margin = min(5.0, interval_seconds * 0.2)
+    return max(int(interval_seconds - margin), 1)
 
 
 async def _due(ctx: dict, name: str, interval_seconds: int, force: bool) -> bool:
     if force:
         return True
     key = f"watchdeck:jobs:last-scheduled:{name}"
-    return bool(await ctx["redis"].set(key, str(time.time()), ex=max(interval_seconds, 1), nx=True))
+    return bool(await ctx["redis"].set(key, str(time.time()), ex=_due_window(interval_seconds), nx=True))
 
 
 async def _log_job_run(name: str, started_at, duration_ms: float, status: str, error: str | None) -> None:
@@ -121,9 +170,11 @@ async def _run(
     started = time.monotonic()
     started_at_naive = now_utc_naive()
     job_id = ctx.get("job_id")
+    quiet = _is_quiet(interval_seconds, force)
     await _state(
         redis,
         name,
+        quiet=quiet,
         job_id=job_id,
         status="running",
         progress=5,
@@ -132,11 +183,13 @@ async def _run(
         last_error=None,
     )
     try:
-        result = await function()
+        with track_writes() as writes:
+            result = await function()
         duration_ms = (time.monotonic() - started) * 1000
         state = await _state(
             redis,
             name,
+            quiet=quiet,
             status="complete",
             progress=100,
             finished_at=now_utc().isoformat(),
@@ -144,7 +197,7 @@ async def _run(
         )
         if log_history:
             await _log_job_run(name, started_at_naive, duration_ms, "complete", None)
-        if event_type:
+        if event_type and _should_announce(event_type, result, writes[0], force):
             if event_type == "download.updated":
                 await _invalidate_download_job_caches(name, result)
             public_signal = event_type in {"request.updated", "download.updated", "health.updated"}
@@ -184,9 +237,25 @@ async def _run(
         )
 
 
+#: Les déclencheurs planifiés relisent les réglages pour savoir si leur tâche est due :
+#: une vingtaine de fois par minute. Une copie de quelques secondes suffit (un intervalle
+#: modifié s'applique au plus `SETTINGS_TTL_SECONDS` plus tard). Rangée par boucle
+#: d'évènements, pour qu'une copie ne survive jamais à la boucle qui l'a lue.
+SETTINGS_TTL_SECONDS = 15.0
+_settings_cache: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[float, Settings | None]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
 async def _settings() -> Settings | None:
+    loop = asyncio.get_running_loop()
+    cached = _settings_cache.get(loop)
+    if cached is not None and time.monotonic() - cached[0] < SETTINGS_TTL_SECONDS:
+        return cached[1]
     async with AsyncSessionLocal() as db:
-        return (await db.execute(select(Settings))).scalars().first()
+        settings = (await db.execute(select(Settings))).scalars().first()
+    _settings_cache[loop] = (time.monotonic(), settings)
+    return settings
 
 
 async def _manual_result(run_id: str | None, action: str | None, operation):
@@ -456,15 +525,22 @@ async def job_plex_sync_recent(ctx: dict, force: bool = False):
     )
 
 
-async def job_playback_activity(ctx: dict, force: bool = False):
-    from .services.playback_activity import collect_plex_activity
+#: Collecte Plex : 10 s pendant une lecture ou si un websocket manque, 60 s au repos.
+PLAYBACK_BUSY_INTERVAL = 10
+PLAYBACK_IDLE_INTERVAL = 60
 
+
+async def job_playback_activity(ctx: dict, force: bool = False):
+    from .services.playback_activity import collect_plex_activity, playback_busy
+    from .services.plex_activity_ws import covers_all_servers
+
+    idle = covers_all_servers() and not await playback_busy()
     return await _run(
         ctx,
         "playback-activity",
         collect_plex_activity,
         force=force,
-        interval_seconds=10,
+        interval_seconds=PLAYBACK_IDLE_INTERVAL if idle else PLAYBACK_BUSY_INTERVAL,
         log_history=False,
     )
 
@@ -750,6 +826,9 @@ async def shutdown(ctx: dict):
             await task
     await close_arr_clients()
     await close_http_clients()
+    from .services.download_clients import close_qbittorrent_clients
+
+    await close_qbittorrent_clients()
     await close_publishers()
 
 

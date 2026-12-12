@@ -30,7 +30,6 @@ from itsdangerous.exc import BadSignature
 from sqlalchemy.ext.asyncio import AsyncSession as SqlSession
 from sqlalchemy.future import select
 from starlette.datastructures import MutableHeaders
-from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import Session
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -168,6 +167,9 @@ async def lifespan(app: FastAPI):
     await close_publishers()
 
     await close_arr_clients()
+    from .services.download_clients import close_qbittorrent_clients
+
+    await close_qbittorrent_clients()
     await cache.close()
     logging.info("Shutdown complete.")
 
@@ -247,21 +249,40 @@ def _content_security_policy() -> str:
     return policy
 
 
-class SecurityHeadersMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next) -> Response:
+class SecurityHeadersMiddleware:
+    """En-têtes de sécurité et durée de traitement, en middleware ASGI pur.
+
+    `BaseHTTPMiddleware` faisait transiter chaque réponse par une file mémoire
+    supplémentaire, y compris les flux SSE ouverts en permanence.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
         started_at = time.perf_counter()
-        response = await call_next(request)
-        duration_ms = (time.perf_counter() - started_at) * 1000
-        response.headers["Server-Timing"] = f"app;dur={duration_ms:.1f}"
-        response.headers["X-Response-Time-Ms"] = f"{duration_ms:.1f}"
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-        response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
-        response.headers.setdefault("Content-Security-Policy", _content_security_policy())
-        if _request_is_https(request.scope):
-            response.headers["Strict-Transport-Security"] = "max-age=31536000"
-        return response
+        https = _request_is_https(scope)
+
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                duration_ms = (time.perf_counter() - started_at) * 1000
+                headers = MutableHeaders(scope=message)
+                headers["Server-Timing"] = f"app;dur={duration_ms:.1f}"
+                headers["X-Response-Time-Ms"] = f"{duration_ms:.1f}"
+                headers["X-Content-Type-Options"] = "nosniff"
+                headers["X-Frame-Options"] = "DENY"
+                headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+                headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+                if "content-security-policy" not in headers:
+                    headers["Content-Security-Policy"] = _content_security_policy()
+                if https:
+                    headers["Strict-Transport-Security"] = "max-age=31536000"
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
 
 
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -311,8 +332,17 @@ class CacheControlledStaticFiles(StaticFiles):
         return response
 
 
-class SessionSyncMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next) -> Response:
+class SessionSyncMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and "session" in scope:
+            await self._sync(Request(scope))
+        await self.app(scope, receive, send)
+
+    @staticmethod
+    async def _sync(request: Request) -> None:
         # Les droits sont resynchronises periodiquement, pas sur chaque ressource/API.
         # Une page comme le dashboard emet plusieurs appels concurrents : auparavant,
         # chacun ajoutait inutilement une lecture PostgreSQL. Le delai reste court afin
@@ -337,7 +367,6 @@ class SessionSyncMiddleware(BaseHTTPMiddleware):
                     request.session["role_synced_at"] = now
             except Exception:
                 logging.getLogger(__name__).warning("Resynchronisation de session impossible", exc_info=True)
-        return await call_next(request)
 
 
 def _request_is_https(scope: Scope) -> bool:

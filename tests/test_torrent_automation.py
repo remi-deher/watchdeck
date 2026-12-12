@@ -217,7 +217,10 @@ async def test_check_torrent_statuses_available_and_cleanup(db):
 
     with (
         patch("app.services.arr_tracker.AsyncSessionLocal", return_value=db),
-        patch("app.services.arr_tracker.get_torrent_status", new=AsyncMock(return_value=mock_status)),
+        patch(
+            "app.services.arr_tracker.get_torrent_statuses",
+            new=AsyncMock(return_value={"inception_hash": mock_status}),
+        ),
         patch("app.services.arr_tracker.delete_torrent", new=AsyncMock(return_value=True)) as mock_delete,
     ):
         await check_torrent_statuses()
@@ -301,7 +304,10 @@ async def test_check_torrent_statuses_promotes_available_with_plex_proof(db):
 
     with (
         patch("app.services.arr_tracker.AsyncSessionLocal", return_value=db),
-        patch("app.services.arr_tracker.get_torrent_status", new=AsyncMock(return_value=mock_status)),
+        patch(
+            "app.services.arr_tracker.get_torrent_statuses",
+            new=AsyncMock(return_value={"inception_hash": mock_status}),
+        ),
     ):
         await check_torrent_statuses()
 

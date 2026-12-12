@@ -24,7 +24,7 @@ from .arr_queue_common import classify_queue_record
 from .arr_queue_service import fetch_queue_by_entity
 from .availability_service import confirm_available_from_plex, note_arr_processed, should_confirm_available
 from .distributed_lock import acquire_distributed_lock, release_distributed_lock
-from .download_clients import delete_torrent, get_torrent_status
+from .download_clients import delete_torrent, get_torrent_statuses
 from .notification_orchestrator import _handle_show_progress_notification
 from .radarr import get_all_movies, is_movie_available, movie_exists
 from .request_lifecycle import transition_request
@@ -559,14 +559,25 @@ async def check_torrent_statuses():
         )
 
         clients = {c.id: c for c in (await db.execute(select(DownloadClient))).scalars().all()}
+        # Une lecture par client (qBittorrent répond pour tous les hashes d'un coup), plutôt
+        # qu'une connexion par torrent suivi.
+        hashes_by_client: dict[int, list[str]] = {}
+        for req in requests:
+            client = clients.get(req.download_client_id)
+            if client and client.enabled:
+                hashes_by_client.setdefault(client.id, []).append(req.torrent_hash)
+        statuses_by_client: dict[int, dict[str, dict]] = {}
+        for client_id, hashes in hashes_by_client.items():
+            client = clients[client_id]
+            statuses_by_client[client_id] = await get_torrent_statuses(
+                client.client_type, client.url, client.username, client.password, hashes
+            )
         for req in requests:
             client = clients.get(req.download_client_id)
             if not client or not client.enabled:
                 continue
 
-            status = await get_torrent_status(
-                client.client_type, client.url, client.username, client.password, req.torrent_hash
-            )
+            status = statuses_by_client.get(client.id, {}).get((req.torrent_hash or "").lower())
             if not status:
                 logger.warning(f"Impossible de récupérer le statut du torrent {req.torrent_hash} pour '{req.title}'")
                 continue

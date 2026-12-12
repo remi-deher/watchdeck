@@ -92,6 +92,17 @@ def _isolate_arr_catalog_cache():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_qbittorrent_sessions():
+    """Les sessions qBittorrent gardées entre deux appels ne passent pas d'un test à
+    l'autre : chaque test qui simule une connexion doit la voir se faire."""
+    from app.services.download_clients import forget_qbittorrent_sessions
+
+    forget_qbittorrent_sessions()
+    yield
+    forget_qbittorrent_sessions()
+
+
+@pytest.fixture(autouse=True)
 def _close_leaked_sessions():
     """Ferme les sessions ouvertes par un test sans avoir ete liberees.
 

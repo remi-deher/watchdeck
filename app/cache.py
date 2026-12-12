@@ -239,6 +239,14 @@ class Cache:
         finally:
             _refreshing_keys.discard(key)
 
+    async def mark_stale(self, key: str, hard_ttl_seconds: int) -> None:
+        """Rend périmée une entrée de `get_or_refresh` sans l'effacer : le prochain lecteur
+        reçoit encore l'ancienne valeur et déclenche le recalcul en arrière-plan."""
+        entry = await self.get_json(key)
+        if entry is not None and "cached_at" in entry:
+            entry["cached_at"] = 0
+            await self.set_json(key, entry, ttl_seconds=hard_ttl_seconds)
+
     async def delete(self, key: str) -> None:
         self._memory.pop(key, None)
         client = await self._client()
